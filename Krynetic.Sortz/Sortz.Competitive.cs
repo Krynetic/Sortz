@@ -421,6 +421,11 @@ public static partial class Sortz
             if (order != 0) break;
         }
         if (i == length) return true;
+        if (TryParallelCultureOrder(values, compare, order > 0) is bool ordered)
+        {
+            if (ordered && order > 0) values.Reverse();
+            return ordered;
+        }
         if (order > 0)
         {
             for (++i; i < length; i++)

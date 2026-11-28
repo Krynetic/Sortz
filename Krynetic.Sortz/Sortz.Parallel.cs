@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -18,6 +19,66 @@ public static partial class Sortz
         TaskScheduler = TaskScheduler.Default,
         MaxDegreeOfParallelism = Math.Max(1, ParallelSortProcessorCount)
     };
+
+    // Exact culture comparison can dominate a large ordered string sort.
+    // Probe first to keep random/sparse disorder on the sequential path.
+    // Every adjacent pair, including chunk boundaries, is checked once.
+    private static bool? TryParallelCultureOrder(ReadOnlySpan<string?> values,
+        CompareInfo compare, bool descending)
+    {
+        int length = values.Length;
+        if (length < 4096 || ParallelSortProcessorCount < 2 ||
+            Volatile.Read(ref parallelSortActive) != 0)
+            return null;
+
+        for (int block = 0; block < 4; block++)
+        {
+            int start = 1 + (length >> 2) * block;
+            for (int i = start; i < start + 8; i++)
+            {
+                int order = compare.Compare(values[i - 1], values[i], CompareOptions.None);
+                if (descending ? order < 0 : order > 0) return false;
+            }
+        }
+
+        if (Interlocked.CompareExchange(ref parallelSortActive, 1, 0) != 0)
+            return null;
+
+        string?[]? rented = null;
+        try
+        {
+            rented = ArrayPool<string?>.Shared.Rent(length);
+            values.CopyTo(rented.AsSpan(0, length));
+            string?[] source = rented;
+            int workers = Math.Min(ParallelSortProcessorCount, Math.Max(2, length / 1024));
+            int invalid = 0;
+            Parallel.For(0, workers, SortParallelOptions, (worker, state) =>
+            {
+                int start = 1 + ParallelBoundary(length - 1, worker, workers);
+                int end = 1 + ParallelBoundary(length - 1, worker + 1, workers);
+                string? previous = source[start - 1];
+                for (int i = start; i < end; i++)
+                {
+                    if (state.IsStopped) return;
+                    string? current = source[i];
+                    int order = compare.Compare(previous, current, CompareOptions.None);
+                    if (descending ? order < 0 : order > 0)
+                    {
+                        Interlocked.Exchange(ref invalid, 1);
+                        state.Stop();
+                        return;
+                    }
+                    previous = current;
+                }
+            });
+            return invalid == 0;
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<string?>.Shared.Return(rented, clearArray: true);
+            Volatile.Write(ref parallelSortActive, 0);
+        }
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool TrySortParallelReference<T>(Span<T> values, IComparer<T> comparer)

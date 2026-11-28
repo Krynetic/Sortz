@@ -63,7 +63,7 @@ public static partial class Sortz
             var strings = MemoryMarshal.CreateSpan(
                 ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(values)), values.Length);
             if (!TryOrderedOrdinal(strings) &&
-                !TryRepairStringEndpoints(strings, new OrdinalRepairComparer()))
+                !TryRepairEndpoints(strings, new OrdinalRepairComparer()))
                 SortOrdinalPacked(strings);
             return;
         }
@@ -75,7 +75,7 @@ public static partial class Sortz
             var strings = MemoryMarshal.CreateSpan(
                 ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(values)), values.Length);
             if (TryOrderedCultureStrings(strings) ||
-                TryRepairStringEndpoints(strings, new CultureRepairComparer(CultureInfo.CurrentCulture.CompareInfo)))
+                TryRepairEndpoints(strings, new CultureRepairComparer(CultureInfo.CurrentCulture.CompareInfo)))
                 return;
             SortOrdinalPacked(strings);
             // Ordinal order often matches culture-sensitive order for identifiers.
@@ -160,6 +160,9 @@ public static partial class Sortz
                 if (ComparableReference(values[i]).CompareTo(values[i - 1]) < 0 && ++disorder > 2)
                     return false;
         }
+
+        if (length >= 256 && TryRepairEndpoints(values, new ComparableRepairComparer<T>()))
+            return true;
 
         int capacity = Math.Max(8, length >> 3);
         ReferenceRepairBuffer<T> local = default;
@@ -1539,6 +1542,8 @@ public static partial class Sortz
     private static bool IsCultureOrdered(ReadOnlySpan<string?> values)
     {
         CompareInfo compare = CultureInfo.CurrentCulture.CompareInfo;
+        if (TryParallelCultureOrder(values, compare, descending: false) is bool ordered)
+            return ordered;
         for (int i = 1; i < values.Length; i++)
             if (compare.Compare(values[i - 1], values[i], CompareOptions.None) > 0)
                 return false;

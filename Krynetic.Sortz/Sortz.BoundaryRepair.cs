@@ -48,15 +48,21 @@ public static partial class Sortz
         public int Compare(string? a, string? b) => compare.Compare(a, b, CompareOptions.None);
     }
 
+    private readonly struct ComparableRepairComparer<T> : IComparer<T>
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int Compare(T a, T b) => ComparableReference(a).CompareTo(b);
+    }
+
     // Sort only inversion endpoints, leaving the monotonic remainder intact.
     // Validate every affected boundary before writing any candidate back.
     // Dense disorder and cases that require moving unselected keys fall back.
-    private static bool TryRepairStringEndpoints<TComparer>(Span<string?> values, TComparer comparer)
-        where TComparer : struct, IComparer<string?>
+    private static bool TryRepairEndpoints<T, TComparer>(Span<T> values, TComparer comparer)
+        where TComparer : struct, IComparer<T>
     {
         int length = values.Length;
         if (length < 64 || length > 65536) return false;
-        ref string? source = ref MemoryMarshal.GetReference(values);
+        ref T source = ref MemoryMarshal.GetReference(values);
         for (int block = 0; block < 4; block++)
         {
             int start = 1 + (length >> 2) * block;
@@ -69,21 +75,21 @@ public static partial class Sortz
 
         int capacity = length >> 2;
         int[]? rentedPositions = null;
-        string?[]? rentedCandidates = null;
+        T[]? rentedCandidates = null;
         try
         {
             Span<int> positions = capacity <= 1024 ? stackalloc int[capacity] :
                 (rentedPositions = ArrayPool<int>.Shared.Rent(capacity)).AsSpan(0, capacity);
-            ReferenceRepairBuffer<string?> local = default;
-            Span<string?> localSpan = local;
-            Span<string?> candidates = capacity <= localSpan.Length ? localSpan[..capacity] :
-                (rentedCandidates = ArrayPool<string?>.Shared.Rent(capacity)).AsSpan(0, capacity);
+            ReferenceRepairBuffer<T> local = default;
+            Span<T> localSpan = local;
+            Span<T> candidates = capacity <= localSpan.Length ? localSpan[..capacity] :
+                (rentedCandidates = ArrayPool<T>.Shared.Rent(capacity)).AsSpan(0, capacity);
 
             int count = 0, last = -1;
-            string? previous = source;
+            T previous = source;
             for (int i = 1; i < length; i++)
             {
-                string? current = Unsafe.Add(ref source, i);
+                T current = Unsafe.Add(ref source, i);
                 if (comparer.Compare(previous, current) > 0)
                 {
                     bool adjacent = last == i - 1;
@@ -102,14 +108,18 @@ public static partial class Sortz
 
             if (count == 0) return true;
             if (typeof(TComparer) == typeof(OrdinalRepairComparer))
-                SortOrdinalPacked(candidates[..count]);
+                SortOrdinalPacked(MemoryMarshal.CreateSpan(
+                    ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(candidates)), count));
+            else if (typeof(T) == typeof(decimal))
+                SortDecimal(MemoryMarshal.CreateSpan(
+                    ref Unsafe.As<T, decimal>(ref MemoryMarshal.GetReference(candidates)), count));
             else
                 IntroSort(candidates[..count], comparer, 2 * (BitOperations.Log2((uint)count) + 1));
 
             for (int i = 0; i < count; i++)
             {
                 int position = positions[i];
-                string? candidate = candidates[i];
+                T candidate = candidates[i];
                 if (position != 0 && (i == 0 || positions[i - 1] != position - 1) &&
                     comparer.Compare(Unsafe.Add(ref source, position - 1), candidate) > 0)
                     return false;
@@ -124,7 +134,8 @@ public static partial class Sortz
         }
         finally
         {
-            if (rentedCandidates is not null) ArrayPool<string?>.Shared.Return(rentedCandidates, clearArray: true);
+            if (rentedCandidates is not null) ArrayPool<T>.Shared.Return(rentedCandidates,
+                clearArray: RuntimeHelpers.IsReferenceOrContainsReferences<T>());
             if (rentedPositions is not null) ArrayPool<int>.Shared.Return(rentedPositions);
         }
     }
