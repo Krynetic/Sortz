@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Buffers.Binary;
+using System.Runtime.Intrinsics.X86;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -205,6 +207,33 @@ public static partial class Sortz
             Unsafe.Add(ref input, BitOperations.TrailingZeroCount(bits)) = Unsafe.Add(ref scratch, n++);
         for (ulong bits = high; bits != 0; bits &= bits - 1)
             Unsafe.Add(ref input, 64 + BitOperations.TrailingZeroCount(bits)) = Unsafe.Add(ref scratch, n++);
+    }
+
+    // Callers establish little-endian BMI2 support and at least 64 elements.
+    // Every code unit must share the same high bits. Removing those shared
+    // bits is an exact ordinal prefix projection, not an ASCII assumption.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool TryPackAlignedOrdinal32(ReadOnlySpan<string?> values, Span<int> keys,
+        uint symbolMask, int indexBits)
+    {
+        string? first = values[0];
+        if (first is null || first.Length < 4) return false;
+        const ulong lanes = 0x0001000100010001UL;
+        ulong mask = symbolMask * lanes;
+        ulong repeatedBase = ((ulong)first[0] & ~(ulong)symbolMask) * lanes;
+        ulong reversedMask = BinaryPrimitives.ReverseEndianness(mask);
+        ref string? source = ref MemoryMarshal.GetReference(values);
+        ref int destination = ref MemoryMarshal.GetReference(keys);
+        for (int i = 0; i < values.Length; i++)
+        {
+            string? value = Unsafe.Add(ref source, i);
+            if (value is null || value.Length < 4) return false;
+            ulong raw = ReadOrdinal4(value);
+            if ((raw & ~mask) != repeatedBase) return false;
+            ulong prefix = Bmi2.X64.ParallelBitExtract(BinaryPrimitives.ReverseEndianness(raw), reversedMask);
+            Unsafe.Add(ref destination, i) = (int)((prefix << indexBits) | (uint)i);
+        }
+        return true;
     }
 
     // Only read four UTF-16 units after the caller has checked Length >= 4.

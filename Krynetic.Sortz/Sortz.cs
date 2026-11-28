@@ -1217,41 +1217,46 @@ public static partial class Sortz
         if (width < 4)
             return false;
 
-        int min = char.MaxValue;
-        for (int i = 0; i < Math.Min(count, 8); i++)
-        {
-            string? value = values[i];
-            if (value is null || value.Length < 4)
-                return false;
-            for (int j = 0; j < units; j++)
-                min = Math.Min(min, value[j]);
-        }
-
         uint symbolMask = (1u << width) - 1;
-        ulong baseValue = (ulong)(min & ~(int)(symbolMask >> 1));
-        const ulong lanes = 0x0001000100010001UL;
-        ulong repeatedBase = baseValue * lanes;
-        ulong mask = (ulong)symbolMask * lanes;
-        ulong reversedMask = BinaryPrimitives.ReverseEndianness(mask);
         uint indexMask = (1u << indexBits) - 1;
         int[]? rentedKeys = null;
         Span<int> keys = count <= 8192 ? stackalloc int[count] :
             (rentedKeys = ArrayPool<int>.Shared.Rent(count)).AsSpan(0, count);
         try
         {
-
-        for (int i = 0; i < count; i++)
+        // First try a fully verified, aligned alphabet: no sample reduction
+        // or per-key subtraction is necessary. For crossing alphabets retry
+        // the original sampled-base algorithm without touching the values.
+        if (count > 128 || !TryPackAlignedOrdinal32(values, keys, symbolMask, indexBits))
         {
-            string? value = values[i];
-            if (value is null || value.Length < 4)
-                return false;
-            ref byte data = ref Unsafe.As<char, byte>(ref MemoryMarshal.GetReference(value.AsSpan()));
-            ulong adjusted = Unsafe.ReadUnaligned<ulong>(ref data) - repeatedBase;
-            if ((adjusted & ~mask) != 0)
-                return false;
-            ulong prefix = Bmi2.X64.ParallelBitExtract(
-                BinaryPrimitives.ReverseEndianness(adjusted), reversedMask);
-            keys[i] = (int)((prefix << indexBits) | (uint)i);
+            int min = char.MaxValue;
+            for (int i = 0; i < Math.Min(count, 8); i++)
+            {
+                string? value = values[i];
+                if (value is null || value.Length < units)
+                    return false;
+                for (int j = 0; j < units; j++)
+                    min = Math.Min(min, value[j]);
+            }
+
+            ulong baseValue = (ulong)(min & ~(int)(symbolMask >> 1));
+            const ulong lanes = 0x0001000100010001UL;
+            ulong repeatedBase = baseValue * lanes;
+            ulong mask = (ulong)symbolMask * lanes;
+            ulong reversedMask = BinaryPrimitives.ReverseEndianness(mask);
+
+            for (int i = 0; i < count; i++)
+            {
+                string? value = values[i];
+                if (value is null || value.Length < units)
+                    return false;
+                ulong adjusted = ReadOrdinal4(value) - repeatedBase;
+                if ((adjusted & ~mask) != 0)
+                    return false;
+                ulong prefix = Bmi2.X64.ParallelBitExtract(
+                    BinaryPrimitives.ReverseEndianness(adjusted), reversedMask);
+                keys[i] = (int)((prefix << indexBits) | (uint)i);
+            }
         }
 
         bool repaired = false;

@@ -146,6 +146,36 @@ public sealed class CompetitivePathTests
 
     [Theory]
     [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(127)]
+    [InlineData(128)]
+    public void AlignedOrdinalProjectionAndLateFallbackPreserveExactReferences(int length)
+    {
+        var random = new Random(length * 37);
+        foreach (int start in new[] { 0, 64, 96, 0x400, 0xd800, 0xffc0 })
+        {
+            foreach (bool lateFallback in new[] { false, true })
+            {
+                string[] actual = Enumerable.Range(0, length).Select(i =>
+                    string.Create(8, (start, random), static (span, state) =>
+                    {
+                        for (int j = 0; j < span.Length; j++)
+                            span[j] = (char)(state.start + state.random.Next(32));
+                    })).ToArray();
+                if (lateFallback) actual[^1] = "\uffff\0\u0100\udfff";
+                string[] expected = (string[])actual.Clone();
+                Array.Sort(expected, StringComparer.Ordinal);
+                Sortz.Sort(actual.AsSpan(), StringComparer.Ordinal);
+                Assert.Equal(expected, actual);
+                // Even identical strings are distinct reference objects.
+                foreach (string value in expected)
+                    Assert.True(actual.Any(x => ReferenceEquals(x, value)));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(64)]
     [InlineData(128)]
     [InlineData(256)]
     public void DoubleCustomComparerStillBypassesProjection(int length)
