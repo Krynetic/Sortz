@@ -44,16 +44,24 @@ public static partial class Sortz
             Unsafe.Add(ref key, i) = (high & prefixMask) | i;
         }
 
-        if (length > 128 || !TryRepairSmallProjected(keys))
-            SimdSort.SortInt32(keys);
-
-        // Gather before touching the input. The original doubles remain intact,
-        // including both zero signs, subnormals and infinity representations.
+        ulong low = 0, high = 0;
+        bool repaired = length <= 128 && TryRepairSmallProjected(keys, out low, out high);
         Span<double> ordered = stackalloc double[length];
+        if (repaired)
+        {
+            ApplySparseProjectedPermutation(values, keys, indexMask, low, high);
+            ordered = values;
+        }
+        else
+        {
+            SimdSort.SortInt32(keys);
+            // Gather before touching the input. The original doubles remain intact.
+            ref double target = ref MemoryMarshal.GetReference(ordered);
+            for (i = 0; i < length; i++)
+                Unsafe.Add(ref target, i) =
+                    Unsafe.Add(ref input, (int)((uint)Unsafe.Add(ref key, i) & indexMask));
+        }
         ref double output = ref MemoryMarshal.GetReference(ordered);
-        for (i = 0; i < length; i++)
-            Unsafe.Add(ref output, i) =
-                Unsafe.Add(ref input, (int)((uint)Unsafe.Add(ref key, i) & indexMask));
 
         for (int next = 1; next < length; next++)
         {
@@ -82,7 +90,7 @@ public static partial class Sortz
             next = end;
         }
 
-        ordered.CopyTo(values);
+        if (!repaired) ordered.CopyTo(values);
     }
 
     // Sort only endpoints of adjacent inversions, then verify the entire span.
@@ -90,8 +98,9 @@ public static partial class Sortz
     // permutation using its original full SIMD network.
     // The mask is bounded to 128 positions; no value is dropped or fabricated.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static bool TryRepairSmallProjected(Span<int> keys)
+    private static bool TryRepairSmallProjected(Span<int> keys, out ulong low, out ulong high)
     {
+        low = high = 0;
         int length = keys.Length;
         ref int data = ref MemoryMarshal.GetReference(keys);
         ulong first = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
@@ -120,7 +129,8 @@ public static partial class Sortz
 
         if (inversions == 0) return true;
         UInt128 positions = inversions | (inversions >> 1);
-        ulong low = (ulong)positions, high = (ulong)(positions >> 64);
+        low = (ulong)positions;
+        high = (ulong)(positions >> 64);
         int count = BitOperations.PopCount(low) + BitOperations.PopCount(high);
         if (count > 32) return false;
 
@@ -155,6 +165,46 @@ public static partial class Sortz
                 Vector512.LoadUnsafe(ref data, (nuint)(length - 17)),
                 Vector512.LoadUnsafe(ref data, (nuint)(length - 16)));
         return true;
+    }
+
+    // The verified sparse key repair leaves all unmarked source indices in
+    // place. Gather the marked references/values before writing any of them.
+    // Inline arrays keep reference-containing scratch visible to the GC.
+    [InlineArray(32)]
+    private struct SparseProjectedBuffer<T>
+    {
+        private T element;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void ApplySparseProjectedPermutation<T>(Span<T> values, ReadOnlySpan<int> keys,
+        uint indexMask, ulong low, ulong high)
+    {
+        if ((low | high) == 0) return;
+        SparseProjectedBuffer<T> buffer = default;
+        ref T input = ref MemoryMarshal.GetReference(values);
+        ref T scratch = ref buffer[0];
+        ref int key = ref MemoryMarshal.GetReference(keys);
+        int n = 0;
+
+        for (ulong bits = low; bits != 0; bits &= bits - 1)
+        {
+            int p = BitOperations.TrailingZeroCount(bits);
+            Unsafe.Add(ref scratch, n++) =
+                Unsafe.Add(ref input, (int)((uint)Unsafe.Add(ref key, p) & indexMask));
+        }
+        for (ulong bits = high; bits != 0; bits &= bits - 1)
+        {
+            int p = 64 + BitOperations.TrailingZeroCount(bits);
+            Unsafe.Add(ref scratch, n++) =
+                Unsafe.Add(ref input, (int)((uint)Unsafe.Add(ref key, p) & indexMask));
+        }
+
+        n = 0;
+        for (ulong bits = low; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref input, BitOperations.TrailingZeroCount(bits)) = Unsafe.Add(ref scratch, n++);
+        for (ulong bits = high; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref input, 64 + BitOperations.TrailingZeroCount(bits)) = Unsafe.Add(ref scratch, n++);
     }
 
     // Only read four UTF-16 units after the caller has checked Length >= 4.

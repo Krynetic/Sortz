@@ -1254,15 +1254,20 @@ public static partial class Sortz
             keys[i] = (int)((prefix << indexBits) | (uint)i);
         }
 
+        bool repaired = false;
+        ulong low = 0, high = 0;
         if (count <= 128 && Vector512.IsHardwareAccelerated)
         {
-            if (!TryRepairSmallProjected(keys))
+            repaired = TryRepairSmallProjected(keys, out low, out high);
+            if (!repaired)
                 SimdSort.SortInt32(keys);
         }
         else if (count <= 256) SortInt32(keys);
         else SortPrefix32(keys, indexBits, units * width);
 
-        if (count <= 128)
+        if (repaired)
+            ApplySparseProjectedPermutation(values, keys, indexMask, low, high);
+        else if (count <= 128)
         {
             // Gather into the GC-tracked inline buffer, then bulk-copy the
             // references. Avoid a per-element write to the destination array.
