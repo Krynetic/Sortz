@@ -279,6 +279,8 @@ public static partial class Sortz
     {
         if (TryOrderedInteger(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
+        if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
+            TryRepairSmallInteger(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
         if (Vector512.IsHardwareAccelerated && values.Length == 128)
         {
@@ -294,6 +296,8 @@ public static partial class Sortz
     {
         if (TryOrderedNumeric(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
+        if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
+            TryRepairSmallInteger(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
         if (Vector512.IsHardwareAccelerated && values.Length == 128)
         {
@@ -324,6 +328,8 @@ public static partial class Sortz
     {
         if (TryOrderedInteger(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
+        if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
+            TryRepairSmallInteger(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
         SortPrimitiveUInt64(values);
     }

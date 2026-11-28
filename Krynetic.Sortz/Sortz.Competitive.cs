@@ -189,6 +189,74 @@ public static partial class Sortz
             Vector512.LoadUnsafe(ref data, (nuint)left),
             Vector512.LoadUnsafe(ref data, (nuint)(left + 1))));
 
+    // Direct repair for supported 32/64-bit integer lanes. On failure the
+    // input is still a permutation, so the existing SIMD sort remains exact.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool TryRepairSmallInteger<T>(Span<T> values)
+        where T : unmanaged, IComparable<T>
+    {
+        int length = values.Length;
+        int width = Vector512<T>.Count;
+        ref T data = ref MemoryMarshal.GetReference(values);
+        UInt128 inversions = 0;
+        int i = 1;
+        int probe = 0;
+        for (; i <= 16; i += width)
+        {
+            ulong mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+                Vector512.LoadUnsafe(ref data, (nuint)(i - 1)),
+                Vector512.LoadUnsafe(ref data, (nuint)i)));
+            probe += BitOperations.PopCount(mask);
+            if (probe > 4) return false;
+            inversions |= (UInt128)mask << i;
+        }
+        for (; i <= length - width; i += width)
+        {
+            ulong mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+                Vector512.LoadUnsafe(ref data, (nuint)(i - 1)),
+                Vector512.LoadUnsafe(ref data, (nuint)i)));
+            inversions |= (UInt128)mask << i;
+        }
+        if (i < length)
+        {
+            int tail = length - width;
+            ulong mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+                Vector512.LoadUnsafe(ref data, (nuint)(tail - 1)),
+                Vector512.LoadUnsafe(ref data, (nuint)tail)));
+            inversions |= (UInt128)mask << tail;
+        }
+        if (inversions == 0) return true;
+        UInt128 positions = inversions | (inversions >> 1);
+        ulong low = (ulong)positions, high = (ulong)(positions >> 64);
+        int count = BitOperations.PopCount(low) + BitOperations.PopCount(high);
+        if (count > 32) return false;
+
+        Span<T> candidates = stackalloc T[count];
+        ref T scratch = ref MemoryMarshal.GetReference(candidates);
+        int n = 0;
+        for (ulong bits = low; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref scratch, n++) = Unsafe.Add(ref data, BitOperations.TrailingZeroCount(bits));
+        for (ulong bits = high; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref scratch, n++) = Unsafe.Add(ref data, 64 + BitOperations.TrailingZeroCount(bits));
+
+        candidates.Sort();
+
+        n = 0;
+        for (ulong bits = low; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref data, BitOperations.TrailingZeroCount(bits)) = Unsafe.Add(ref scratch, n++);
+        for (ulong bits = high; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref data, 64 + BitOperations.TrailingZeroCount(bits)) = Unsafe.Add(ref scratch, n++);
+
+        for (i = 1; i <= length - width; i += width)
+            if (Vector512.GreaterThanAny(
+                Vector512.LoadUnsafe(ref data, (nuint)(i - 1)),
+                Vector512.LoadUnsafe(ref data, (nuint)i)))
+                return false;
+        return i >= length || !Vector512.GreaterThanAny(
+            Vector512.LoadUnsafe(ref data, (nuint)(length - width - 1)),
+            Vector512.LoadUnsafe(ref data, (nuint)(length - width)));
+    }
+
     // The verified sparse key repair leaves all unmarked source indices in
     // place. Gather the marked references/values before writing any of them.
     // Inline arrays keep reference-containing scratch visible to the GC.

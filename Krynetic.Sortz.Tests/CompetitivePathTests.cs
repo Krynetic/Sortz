@@ -281,6 +281,52 @@ public sealed class CompetitivePathTests
     }
 
     [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(95)]
+    [InlineData(127)]
+    [InlineData(128)]
+    [InlineData(129)]
+    public void SparsePrimitiveRepairsPreserveExactOrdering(int length)
+    {
+        var random = new Random(length * 47);
+        int[] ints = Enumerable.Range(0, length).Select(_ => random.Next(int.MinValue, int.MaxValue)).ToArray();
+        long[] longs = Enumerable.Range(0, length).Select(_ => random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
+        UInt128[] wide = Enumerable.Range(0, length)
+            .Select(_ => ((UInt128)(ulong)random.NextInt64(long.MinValue, long.MaxValue) << 64)
+                | (ulong)random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
+        CheckSparsePrimitive(ints, random);
+        CheckSparsePrimitive(ints.Select(x => unchecked((uint)x)).ToArray(), random);
+        CheckSparsePrimitive(longs, random);
+        CheckSparsePrimitive(longs.Select(x => unchecked((ulong)x)).ToArray(), random);
+        CheckSparsePrimitive(wide, random);
+        CheckSparsePrimitive(wide.Select(x => unchecked((Int128)x)).ToArray(), random);
+        CheckSparsePrimitive(ints.Select(x => (decimal)x / 1000m).ToArray(), random);
+        CheckSparsePrimitive(ints.Select(x => BitConverter.Int32BitsToSingle(x)).ToArray(), random);
+        CheckSparsePrimitive(Enumerable.Range(0, length).Select(i => (UInt128)(i % 7)).ToArray(), random);
+    }
+
+    private static void CheckSparsePrimitive<T>(T[] expected, Random random)
+    {
+        Array.Sort(expected);
+        for (int trial = 0; trial < 32; trial++)
+        {
+            var values = (T[])expected.Clone();
+            int swaps = trial % 16 + 1;
+            for (int i = 0; i < swaps; i++)
+            {
+                int a = random.Next(values.Length), b = random.Next(values.Length);
+                (values[a], values[b]) = (values[b], values[a]);
+            }
+            if (trial % 4 == 0)
+                (values[0], values[^1]) = (values[^1], values[0]);
+            Sortz.Sort(values.AsSpan());
+            Assert.Equal(expected, values);
+        }
+    }
+
+    [Theory]
     [InlineData(64)]
     [InlineData(128)]
     [InlineData(256)]
