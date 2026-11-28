@@ -753,6 +753,8 @@ public static partial class Sortz
     private static void SortInt128(Span<Int128> values)
     {
         if (TryOrderedInt128(values)) return;
+        if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
+            BitConverter.IsLittleEndian && TryRepairSmallWide(values, true)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<Int128>.Default, true)) return;
@@ -768,7 +770,7 @@ public static partial class Sortz
     {
         if (TryOrderedUInt128(values)) return;
         if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
-            BitConverter.IsLittleEndian && TryRepairSmallWide(values)) return;
+            BitConverter.IsLittleEndian && TryRepairSmallWide(values, false)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<UInt128>.Default, false)) return;
