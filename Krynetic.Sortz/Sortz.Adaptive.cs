@@ -275,10 +275,10 @@ public static partial class Sortz
                                 ? Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(a.AsInt64(), b.AsInt64())) >> 1
                                 : low >> 1;
                             ulong equal = Vector512.ExtractMostSignificantBits(Vector512.Equals(a, b)) >> 1;
-                            ulong inversions = (high | (equal & low)) & 0x55UL;
-                            if (inversions != 0)
+                            ulong wideInversionMask = (high | (equal & low)) & 0x55UL;
+                            if (wideInversionMask != 0)
                             {
-                                end += BitOperations.TrailingZeroCount(inversions) >> 1;
+                                end += BitOperations.TrailingZeroCount(wideInversionMask) >> 1;
                                 break;
                             }
                             end += 4;
