@@ -360,6 +360,7 @@ public sealed class CompetitivePathTests
     [InlineData(256)]
     [InlineData(257)]
     [InlineData(1024)]
+    [InlineData(10000)]
     public void SparseReferenceRepairPreservesReferencesAndOrdering(int length)
     {
         var random = new Random(length * 73);
@@ -401,6 +402,7 @@ public sealed class CompetitivePathTests
     [InlineData(256)]
     [InlineData(1024)]
     [InlineData(2048)]
+    [InlineData(10000)]
     public void ComparablePartitionPreservesDuplicateKeysNullsAndIdentity(int length)
     {
         var random = new Random(length);

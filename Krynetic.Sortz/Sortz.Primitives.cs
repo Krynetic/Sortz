@@ -959,10 +959,12 @@ public static partial class Sortz
                 (rented = ArrayPool<T>.Shared.Rent(length)).AsSpan(0, length);
             try
             {
-                values.CopyTo(original);
+                // Gather from the untouched source into contiguous scratch
+                // stores, then perform one bulk copy to the original span.
                 ref T copy = ref MemoryMarshal.GetReference(original);
                 for (int i = 0; i < length; i++)
-                    Unsafe.Add(ref input, i) = Unsafe.Add(ref copy, (int)((uint)Unsafe.Add(ref keyData, i) & indexMask));
+                    Unsafe.Add(ref copy, i) = Unsafe.Add(ref input, (int)((uint)Unsafe.Add(ref keyData, i) & indexMask));
+                original.CopyTo(values);
 
                 // Most projected keys are distinct. Scan adjacent keys once,
                 // entering collision repair only when their prefixes match.
@@ -1106,7 +1108,6 @@ public static partial class Sortz
     private static void SortDecimal(Span<decimal> values)
     {
         if (TryOrdered(values, Comparer<decimal>.Default)) return;
-        if (values.Length >= 128 && TrySparseRepair(values)) return;
         if (values.Length is >= 64 and <= 65536 && TryProjectedCompact(values, new DecimalComparer(), false)) return;
         if (values.Length >= 64 && values.Length <= 1048576 && TryProjected128(values, new DecimalComparer(), false)) return;
         // Decimal is not a CLR primitive. Keep exact comparisons and avoid

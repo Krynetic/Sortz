@@ -146,6 +146,9 @@ public static partial class Sortz
             if (ComparableReference(values[i]).CompareTo(values[i - 1]) < 0 && ++disorder > 4)
                 return false;
 
+        if (length <= 128 && TryRepairReferenceEndpoints(values))
+            return true;
+
         // Reject random input before renting scratch or compacting references.
         for (int block = 1; block <= 3; block++)
         {
@@ -213,12 +216,26 @@ public static partial class Sortz
             {
                 T key = rejected[right];
                 var comparable = ComparableReference(key);
-                int lo = 0, hi = left;
-                while (lo < hi)
+                int lo = left;
+                if (left != 0 && comparable.CompareTo(values[left - 1]) < 0)
                 {
-                    int mid = lo + ((hi - lo) >> 1);
-                    if (comparable.CompareTo(values[mid]) < 0) hi = mid;
-                    else lo = mid + 1;
+                    // Start at the current merge boundary, not the beginning
+                    // of the array. Dense rejected keys usually move nearby.
+                    int hi = left - 1;
+                    int step = 2;
+                    while (step <= left && comparable.CompareTo(values[left - step]) < 0)
+                    {
+                        hi = left - step;
+                        if (step > left / 2) { step = left + 1; break; }
+                        step <<= 1;
+                    }
+                    lo = Math.Max(0, left - step + 1);
+                    while (lo < hi)
+                    {
+                        int mid = lo + ((hi - lo) >> 1);
+                        if (comparable.CompareTo(values[mid]) < 0) hi = mid;
+                        else lo = mid + 1;
+                    }
                 }
 
                 int count = left - lo;
@@ -233,6 +250,49 @@ public static partial class Sortz
         {
             if (rented is not null) ArrayPool<T>.Shared.Return(rented, clearArray: true);
         }
+    }
+
+    // Capture only inversion endpoints. All untouched adjacent pairs are
+    // already ordered; validate only boundaries next to the candidate slots.
+    // Failed validation leaves the input intact for the compaction fallback.
+    private static bool TryRepairReferenceEndpoints<T>(Span<T> values)
+    {
+        Span<int> positions = stackalloc int[32];
+        ReferenceRepairBuffer<T> buffer = default;
+        Span<T> candidates = buffer;
+        ref T input = ref MemoryMarshal.GetReference(values);
+        int count = 0, last = -1;
+        for (int i = 1; i < values.Length; i++)
+        {
+            if (ComparableReference(Unsafe.Add(ref input, i)).CompareTo(Unsafe.Add(ref input, i - 1)) >= 0)
+                continue;
+            if (last != i - 1)
+            {
+                if (count == 32) return false;
+                positions[count] = i - 1;
+                candidates[count++] = Unsafe.Add(ref input, i - 1);
+            }
+            if (count == 32) return false;
+            positions[count] = i;
+            candidates[count++] = Unsafe.Add(ref input, i);
+            last = i;
+        }
+        if (count == 0) return true;
+        SortComparableReference(candidates[..count], 2 * (BitOperations.Log2((uint)count) + 1));
+        for (int i = 0; i < count; i++)
+        {
+            int position = positions[i];
+            var candidate = ComparableReference(candidates[i]);
+            if (position != 0 && (i == 0 || positions[i - 1] != position - 1) &&
+                candidate.CompareTo(Unsafe.Add(ref input, position - 1)) < 0)
+                return false;
+            if (position + 1 != values.Length && (i + 1 == count || positions[i + 1] != position + 1) &&
+                candidate.CompareTo(Unsafe.Add(ref input, position + 1)) > 0)
+                return false;
+        }
+        for (int i = 0; i < count; i++)
+            Unsafe.Add(ref input, positions[i]) = candidates[i];
+        return true;
     }
 
     // All values are non-null, and the caller has established IComparable<T>.

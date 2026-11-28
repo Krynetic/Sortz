@@ -32,7 +32,7 @@ public static partial class Sortz
         {
             int workers = 2;
             while (workers * 2 <= ParallelSortProcessorCount &&
-                   values.Length / (workers * 2) >= 1024)
+                   values.Length / (workers * 2) >= 2048)
                 workers *= 2;
 
             SortParallelRuns(values, comparer, workers);
