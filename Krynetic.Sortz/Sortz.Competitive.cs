@@ -257,6 +257,70 @@ public static partial class Sortz
             Vector512.LoadUnsafe(ref data, (nuint)(length - width)));
     }
 
+    // The caller has already rejected random samples. Collect only endpoints
+    // of inverted pairs, sort their values, and validate the changed edges.
+    // The input remains untouched until a complete repair is established.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool TryRepairMediumInteger<T>(Span<T> values)
+        where T : unmanaged, IComparable<T>
+    {
+        int length = values.Length;
+        int width = Vector512<T>.Count;
+        int capacity = length >> 2;
+        Span<int> positions = stackalloc int[capacity];
+        ref T data = ref MemoryMarshal.GetReference(values);
+        ref int pos = ref MemoryMarshal.GetReference(positions);
+        int count = 0, last = -1;
+        int i = 1;
+        for (; i <= length - width; i += width)
+        {
+            ulong mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+                Vector512.LoadUnsafe(ref data, (nuint)(i - 1)),
+                Vector512.LoadUnsafe(ref data, (nuint)i)));
+            while (mask != 0)
+            {
+                int p = i + BitOperations.TrailingZeroCount(mask);
+                mask &= mask - 1;
+                if (count > capacity - 2) return false;
+                if (last != p - 1) Unsafe.Add(ref pos, count++) = p - 1;
+                Unsafe.Add(ref pos, count++) = p;
+                last = p;
+            }
+        }
+        for (; i < length; i++)
+        {
+            if (Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i)) <= 0)
+                continue;
+            if (count > capacity - 2) return false;
+            if (last != i - 1) Unsafe.Add(ref pos, count++) = i - 1;
+            Unsafe.Add(ref pos, count++) = i;
+            last = i;
+        }
+        if (count == 0) return true;
+
+        Span<T> candidates = stackalloc T[count];
+        ref T scratch = ref MemoryMarshal.GetReference(candidates);
+        for (i = 0; i < count; i++)
+            Unsafe.Add(ref scratch, i) = Unsafe.Add(ref data, Unsafe.Add(ref pos, i));
+
+        Sort(candidates);
+
+        for (i = 0; i < count; i++)
+        {
+            int p = Unsafe.Add(ref pos, i);
+            T key = Unsafe.Add(ref scratch, i);
+            if (p > 0 && (i == 0 || Unsafe.Add(ref pos, i - 1) != p - 1) &&
+                key.CompareTo(Unsafe.Add(ref data, p - 1)) < 0)
+                return false;
+            if (p + 1 < length && (i + 1 == count || Unsafe.Add(ref pos, i + 1) != p + 1) &&
+                key.CompareTo(Unsafe.Add(ref data, p + 1)) > 0)
+                return false;
+        }
+        for (i = 0; i < count; i++)
+            Unsafe.Add(ref data, Unsafe.Add(ref pos, i)) = Unsafe.Add(ref scratch, i);
+        return true;
+    }
+
     // Capture only inversion endpoints. Verify changed boundaries before
     // modifying the original references, so fallback needs no rollback.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]

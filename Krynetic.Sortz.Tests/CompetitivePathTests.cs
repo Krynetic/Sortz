@@ -307,6 +307,27 @@ public sealed class CompetitivePathTests
         CheckSparsePrimitive(Enumerable.Range(0, length).Select(i => (UInt128)(i % 7)).ToArray(), random);
     }
 
+    [Theory]
+    [InlineData(255)]
+    [InlineData(256)]
+    [InlineData(257)]
+    [InlineData(511)]
+    [InlineData(512)]
+    [InlineData(1023)]
+    [InlineData(1024)]
+    [InlineData(1025)]
+    public void MediumIntegerRepairHandlesSparseDenseAndDuplicateInputs(int length)
+    {
+        var random = new Random(length * 79);
+        int[] ints = Enumerable.Range(0, length).Select(_ => random.Next()).ToArray();
+        long[] longs = Enumerable.Range(0, length).Select(_ => random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
+        CheckSparsePrimitive(ints, random);
+        CheckSparsePrimitive(ints.Select(x => unchecked((uint)(x * 3))).ToArray(), random);
+        CheckSparsePrimitive(longs, random);
+        CheckSparsePrimitive(longs.Select(x => unchecked((ulong)x)).ToArray(), random);
+        CheckSparsePrimitive(ints.Select(x => x % 13).ToArray(), random);
+    }
+
     private static void CheckSparsePrimitive<T>(T[] expected, Random random)
     {
         Array.Sort(expected);
