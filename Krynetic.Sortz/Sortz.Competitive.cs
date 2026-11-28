@@ -257,6 +257,52 @@ public static partial class Sortz
             Vector512.LoadUnsafe(ref data, (nuint)(length - width)));
     }
 
+    // Capture only inversion endpoints. Verify changed boundaries before
+    // modifying the original references, so fallback needs no rollback.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool TryRepairSmallComparableReference<T>(Span<T> values)
+    {
+        ref T data = ref MemoryMarshal.GetReference(values);
+        Span<int> positions = stackalloc int[32];
+        int count = 0, last = -1;
+        T previous = data;
+        for (int i = 1; i < values.Length; i++)
+        {
+            T current = Unsafe.Add(ref data, i);
+            if (((IComparable<T>)current!).CompareTo(previous) < 0)
+            {
+                if (count > 30 || (i <= 16 && count >= 8)) return false;
+                if (last != i - 1) positions[count++] = i - 1;
+                positions[count++] = i;
+                last = i;
+            }
+            previous = current;
+        }
+        if (count == 0) return true;
+
+        SparseProjectedBuffer<T> buffer = default;
+        Span<T> candidates = buffer;
+        candidates = candidates[..count];
+        for (int i = 0; i < count; i++)
+            candidates[i] = Unsafe.Add(ref data, positions[i]);
+
+        SortComparableReference(candidates, 2 * (BitOperations.Log2((uint)count) + 1));
+        for (int i = 0; i < count; i++)
+        {
+            int p = positions[i];
+            var key = (IComparable<T>)candidates[i]!;
+            if (p > 0 && (i == 0 || positions[i - 1] != p - 1) &&
+                key.CompareTo(Unsafe.Add(ref data, p - 1)) < 0)
+                return false;
+            if (p + 1 < values.Length && (i + 1 == count || positions[i + 1] != p + 1) &&
+                key.CompareTo(Unsafe.Add(ref data, p + 1)) > 0)
+                return false;
+        }
+        for (int i = 0; i < count; i++)
+            Unsafe.Add(ref data, positions[i]) = candidates[i];
+        return true;
+    }
+
     // The verified sparse key repair leaves all unmarked source indices in
     // place. Gather the marked references/values before writing any of them.
     // Inline arrays keep reference-containing scratch visible to the GC.

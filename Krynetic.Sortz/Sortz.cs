@@ -107,6 +107,8 @@ public static partial class Sortz
                     }
                 }
                 var nonNull = values[first..];
+                if (nonNull.Length is >= 64 and <= 256 && TryRepairSmallComparableReference(nonNull))
+                    return;
                 if (nonNull.Length < 256 || !TryRepairComparableReference(nonNull))
                     SortComparableReference(nonNull, depth);
             }

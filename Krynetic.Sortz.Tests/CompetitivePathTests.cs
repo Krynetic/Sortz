@@ -326,6 +326,40 @@ public sealed class CompetitivePathTests
         }
     }
 
+    private sealed record ComparableItem(int Key, int Id) : IComparable<ComparableItem>
+    {
+        public int CompareTo(ComparableItem? other) => other is null ? 1 : Key.CompareTo(other.Key);
+    }
+
+    [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(128)]
+    [InlineData(255)]
+    [InlineData(256)]
+    [InlineData(257)]
+    public void SparseReferenceRepairPreservesReferencesAndOrdering(int length)
+    {
+        var random = new Random(length * 73);
+        for (int trial = 0; trial < 48; trial++)
+        {
+            ComparableItem?[] expected = Enumerable.Range(0, length)
+                .Select(i => i % 23 == 0 ? null : new ComparableItem(i / 3, i)).ToArray();
+            Array.Sort(expected);
+            var actual = (ComparableItem?[])expected.Clone();
+            for (int i = 0; i < trial % 24 + 1; i++)
+            {
+                int a = random.Next(length), b = random.Next(length);
+                (actual[a], actual[b]) = (actual[b], actual[a]);
+            }
+            Sortz.Sort(actual.AsSpan());
+            for (int i = 0; i < length; i++)
+                Assert.Equal(0, Comparer<ComparableItem?>.Default.Compare(expected[i], actual[i]));
+            Assert.Equal(expected.Select(x => x?.Id).OrderBy(x => x),
+                actual.Select(x => x?.Id).OrderBy(x => x));
+        }
+    }
+
     [Theory]
     [InlineData(64)]
     [InlineData(128)]
