@@ -416,6 +416,10 @@ public static partial class Sortz
         if (count >= 256 && TrySparseRepair(values))
             return;
 
+        if (count is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
+            TryRepairSmallProjected(values, out _, out _))
+            return;
+
         SortInt32Unordered(values);
     }
 

@@ -911,11 +911,41 @@ public static partial class Sortz
             }
 
             if (BitOperations.PopCount(varying) < 4) return false;
-            SortProjectedInt32(keys, indexBits);
+            ulong sparseLow = 0, sparseHigh = 0;
+            bool repaired = length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
+                TryRepairSmallProjected(keys, out sparseLow, out sparseHigh);
+            if (!repaired) SortProjectedInt32(keys, indexBits);
             int maxCollision = Math.Max(64, length / 8);
             for (int i = maxCollision; i < length; i += maxCollision)
                 if (((uint)keys[i] & ~indexMask) == ((uint)keys[i - maxCollision] & ~indexMask))
                     return false;
+
+            if (repaired)
+            {
+                ApplySparseProjectedPermutation(values, keys, indexMask, sparseLow, sparseHigh);
+                for (int i = 1; i < length; i++)
+                {
+                    i = NextProjectedCollision(ref keyData, i, length, indexMask);
+                    if (i == length) break;
+                    int firstIndex = i - 1, lastIndex = i + 1;
+                    uint prefix = (uint)Unsafe.Add(ref keyData, firstIndex) & ~indexMask;
+                    while (lastIndex < length &&
+                        ((uint)Unsafe.Add(ref keyData, lastIndex) & ~indexMask) == prefix)
+                        lastIndex++;
+                    int groupLength = lastIndex - firstIndex;
+                    if (groupLength == 2)
+                    {
+                        ref T left = ref Unsafe.Add(ref input, firstIndex);
+                        ref T right = ref Unsafe.Add(ref input, i);
+                        if (comparer.Compare(left, right) > 0) (left, right) = (right, left);
+                    }
+                    else
+                        IntroSort(values.Slice(firstIndex, groupLength), comparer,
+                            2 * (BitOperations.Log2((uint)groupLength) + 1));
+                    i = lastIndex;
+                }
+                return true;
+            }
 
             T[]? rented = null;
             Span<T> original = length <= 4096 ? stackalloc T[length] :
