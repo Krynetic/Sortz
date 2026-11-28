@@ -107,7 +107,7 @@ public static partial class Sortz
                     }
                 }
                 var nonNull = values[first..];
-                if (nonNull.Length < 256 || !TryRepairComparableReference(nonNull))
+                if (nonNull.Length < 128 || !TryRepairComparableReference(nonNull))
                     SortComparableReference(nonNull, depth);
             }
             else
@@ -123,6 +123,19 @@ public static partial class Sortz
         internal static readonly bool Comparable = typeof(IComparable<T>).IsAssignableFrom(typeof(T));
     }
 
+    // Only used after ReferenceTraits<T>.Comparable and !typeof(T).IsValueType
+    // have been established. All callers below have already excluded nulls.
+    // The reference is known to implement the interface, so no cast helper is needed.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static IComparable<T> ComparableReference<T>(T value) =>
+        Unsafe.As<T, IComparable<T>>(ref value);
+
+    [InlineArray(32)]
+    private struct ReferenceRepairBuffer<T>
+    {
+        private T element;
+    }
+
     // Compact a monotonic subsequence and merge only the rejected keys.
     // On failure restore the permutation before falling back to introsort.
     private static bool TryRepairComparableReference<T>(Span<T> values)
@@ -130,7 +143,7 @@ public static partial class Sortz
         int length = values.Length;
         int disorder = 0;
         for (int i = 1; i <= 16; i++)
-            if (((IComparable<T>)values[i]!).CompareTo(values[i - 1]) < 0 && ++disorder > 4)
+            if (ComparableReference(values[i]).CompareTo(values[i - 1]) < 0 && ++disorder > 4)
                 return false;
 
         // Reject random input before renting scratch or compacting references.
@@ -139,24 +152,35 @@ public static partial class Sortz
             int start = (length >> 2) * block;
             disorder = 0;
             for (int i = start; i < start + 8; i++)
-                if (((IComparable<T>)values[i]!).CompareTo(values[i - 1]) < 0 && ++disorder > 2)
+                if (ComparableReference(values[i]).CompareTo(values[i - 1]) < 0 && ++disorder > 2)
                     return false;
         }
 
         int capacity = Math.Max(8, length >> 3);
-        T[] rented = ArrayPool<T>.Shared.Rent(capacity);
-        Span<T> rejected = rented.AsSpan(0, capacity);
+        ReferenceRepairBuffer<T> local = default;
+        Span<T> localSpan = local;
+        T[]? rented = null;
+        Span<T> rejected = capacity <= localSpan.Length
+            ? localSpan[..capacity]
+            : (rented = ArrayPool<T>.Shared.Rent(capacity)).AsSpan(0, capacity);
         int kept = 1, dropped = 0;
         try
         {
             for (int read = 1; read < length; read++)
             {
                 T key = values[read];
-                var comparable = (IComparable<T>)key!;
+                var comparable = ComparableReference(key);
                 if (comparable.CompareTo(values[kept - 1]) >= 0)
                 {
-                    if (kept != read) values[kept] = key;
-                    kept++;
+                    int end = read + 1;
+                    while (end < length &&
+                        ComparableReference(values[end]).CompareTo(values[end - 1]) >= 0)
+                        end++;
+                    int run = end - read;
+                    if (kept != read)
+                        values.Slice(read, run).CopyTo(values.Slice(kept, run));
+                    kept += run;
+                    read = end - 1;
                     continue;
                 }
 
@@ -188,7 +212,7 @@ public static partial class Sortz
             for (int right = dropped - 1; right >= 0; right--)
             {
                 T key = rejected[right];
-                var comparable = (IComparable<T>)key!;
+                var comparable = ComparableReference(key);
                 int lo = 0, hi = left;
                 while (lo < hi)
                 {
@@ -207,7 +231,7 @@ public static partial class Sortz
         }
         finally
         {
-            ArrayPool<T>.Shared.Return(rented, clearArray: true);
+            if (rented is not null) ArrayPool<T>.Shared.Return(rented, clearArray: true);
         }
     }
 
@@ -226,15 +250,15 @@ public static partial class Sortz
             ref T data = ref MemoryMarshal.GetReference(values);
             int last = values.Length - 1, middle = last >> 1;
             T a = data, b = Unsafe.Add(ref data, middle), c = Unsafe.Add(ref data, last);
-            if (((IComparable<T>)a!).CompareTo(b) > 0) (a, b) = (b, a);
-            if (((IComparable<T>)a!).CompareTo(c) > 0) (a, c) = (c, a);
-            if (((IComparable<T>)b!).CompareTo(c) > 0) (b, c) = (c, b);
+            if (ComparableReference(a).CompareTo(b) > 0) (a, b) = (b, a);
+            if (ComparableReference(a).CompareTo(c) > 0) (a, c) = (c, a);
+            if (ComparableReference(b).CompareTo(c) > 0) (b, c) = (c, b);
             data = a;
             Unsafe.Add(ref data, middle) = Unsafe.Add(ref data, last - 1);
             Unsafe.Add(ref data, last - 1) = b;
             Unsafe.Add(ref data, last) = c;
 
-            var pivot = (IComparable<T>)b!;
+            var pivot = ComparableReference(b);
             int left;
             if (values.Length >= 256)
                 left = PartitionComparableBlocks(ref data, last - 2, pivot);
@@ -274,7 +298,7 @@ public static partial class Sortz
         for (int i = 1; i < values.Length; i++)
         {
             T key = Unsafe.Add(ref input, i);
-            var comparable = (IComparable<T>)key!;
+            var comparable = ComparableReference(key);
             if (comparable.CompareTo(Unsafe.Add(ref input, i - 1)) >= 0)
                 continue;
             int j = i;
@@ -290,44 +314,36 @@ public static partial class Sortz
     private static int PartitionComparableBlocks<T>(ref T data, int right, IComparable<T> pivot)
     {
         const int Block = 32;
-        Span<int> indices = stackalloc int[Block * 2];
-        ref int leftIndices = ref MemoryMarshal.GetReference(indices);
-        ref int rightIndices = ref Unsafe.Add(ref leftIndices, Block);
-        int left = 1, lc = 0, rc = 0, li = 0, ri = 0;
+        uint leftMask = 0, rightMask = 0;
+        int left = 1;
 
         while (right - left + 1 >= Block * 2)
         {
-            if (lc == 0)
+            if (leftMask == 0)
             {
-                li = 0;
                 for (int i = 0; i < Block; i++)
-                {
-                    Unsafe.Add(ref leftIndices, lc) = i;
-                    lc += pivot.CompareTo(Unsafe.Add(ref data, left + i)) <= 0 ? 1 : 0;
-                }
+                    leftMask |= (pivot.CompareTo(Unsafe.Add(ref data, left + i)) <= 0 ? 1u : 0u) << i;
             }
 
-            if (rc == 0)
+            if (rightMask == 0)
             {
-                ri = 0;
                 for (int i = 0; i < Block; i++)
-                {
-                    Unsafe.Add(ref rightIndices, rc) = i;
-                    rc += pivot.CompareTo(Unsafe.Add(ref data, right - i)) >= 0 ? 1 : 0;
-                }
+                    rightMask |= (pivot.CompareTo(Unsafe.Add(ref data, right - i)) >= 0 ? 1u : 0u) << i;
             }
 
-            int swaps = Math.Min(lc, rc);
-            for (int i = 0; i < swaps; i++)
+            while (leftMask != 0 && rightMask != 0)
             {
-                ref T a = ref Unsafe.Add(ref data, left + Unsafe.Add(ref leftIndices, li + i));
-                ref T b = ref Unsafe.Add(ref data, right - Unsafe.Add(ref rightIndices, ri + i));
+                int li = BitOperations.TrailingZeroCount(leftMask);
+                int ri = BitOperations.TrailingZeroCount(rightMask);
+                ref T a = ref Unsafe.Add(ref data, left + li);
+                ref T b = ref Unsafe.Add(ref data, right - ri);
                 (a, b) = (b, a);
+                leftMask &= leftMask - 1;
+                rightMask &= rightMask - 1;
             }
 
-            lc -= swaps; rc -= swaps; li += swaps; ri += swaps;
-            if (lc == 0) left += Block;
-            if (rc == 0) right -= Block;
+            if (leftMask == 0) left += Block;
+            if (rightMask == 0) right -= Block;
         }
 
         // Any partially consumed block remains inside this scalar tail.
