@@ -1227,7 +1227,7 @@ public static partial class Sortz
         // First try a fully verified, aligned alphabet: no sample reduction
         // or per-key subtraction is necessary. For crossing alphabets retry
         // the original sampled-base algorithm without touching the values.
-        if (count > 128 || !TryPackAlignedOrdinal32(values, keys, symbolMask, indexBits))
+        if (count > 1024 || !TryPackAlignedOrdinal32(values, keys, symbolMask, indexBits))
         {
             int min = char.MaxValue;
             for (int i = 0; i < Math.Min(count, 8); i++)
@@ -1510,7 +1510,7 @@ public static partial class Sortz
 
         // Compact SIMD keys halve the lane width on small disordered doubles.
         // Exact collision repair retains every original bit pattern.
-        if (Vector512.IsHardwareAccelerated && numbers.Length is >= 64 and <= 256)
+        if (Vector512.IsHardwareAccelerated && numbers.Length is >= 64 and <= 1024)
         {
             SortSmallDoubleProjected(numbers);
             return;

@@ -14,6 +14,12 @@ public sealed class CompetitivePathTests
     [InlineData(255)]
     [InlineData(256)]
     [InlineData(257)]
+    [InlineData(511)]
+    [InlineData(512)]
+    [InlineData(513)]
+    [InlineData(1023)]
+    [InlineData(1024)]
+    [InlineData(1025)]
     public void DoubleProjectionPreservesOrderingAndEveryBit(int length)
     {
         var random = new Random(length);
@@ -149,6 +155,10 @@ public sealed class CompetitivePathTests
     [InlineData(65)]
     [InlineData(127)]
     [InlineData(128)]
+    [InlineData(255)]
+    [InlineData(512)]
+    [InlineData(1024)]
+    [InlineData(1025)]
     public void AlignedOrdinalProjectionAndLateFallbackPreserveExactReferences(int length)
     {
         var random = new Random(length * 37);

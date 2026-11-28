@@ -9,7 +9,7 @@ namespace Krynetic.Sortz;
 
 public static partial class Sortz
 {
-    // Called only for a non-NaN span of 64..256 elements with Vector512 support.
+    // Called only for a non-NaN span of 64..1024 elements with Vector512 support.
     // IEEE sign folding gives a monotone signed integer key. Retain the high
     // bits, use the low bits for the source index and compare full doubles
     // only inside equal-prefix groups. Never convert the actual double values.
