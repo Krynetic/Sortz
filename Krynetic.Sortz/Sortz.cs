@@ -62,7 +62,8 @@ public static partial class Sortz
         {
             var strings = MemoryMarshal.CreateSpan(
                 ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(values)), values.Length);
-            if (!TryOrderedOrdinal(strings))
+            if (!TryOrderedOrdinal(strings) &&
+                !TryRepairStringEndpoints(strings, new OrdinalRepairComparer()))
                 SortOrdinalPacked(strings);
             return;
         }
@@ -73,7 +74,8 @@ public static partial class Sortz
         {
             var strings = MemoryMarshal.CreateSpan(
                 ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(values)), values.Length);
-            if (TryOrderedCultureStrings(strings))
+            if (TryOrderedCultureStrings(strings) ||
+                TryRepairStringEndpoints(strings, new CultureRepairComparer(CultureInfo.CurrentCulture.CompareInfo)))
                 return;
             SortOrdinalPacked(strings);
             // Ordinal order often matches culture-sensitive order for identifiers.
@@ -1568,7 +1570,7 @@ public static partial class Sortz
 
     private static void SortDouble(Span<double> values)
     {
-        if (TryOrderedNumeric(values))
+        if (TryOrderedFloating(values))
             return;
 
         if (values.Length >= 256 && TrySparseRepair(values))
