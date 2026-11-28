@@ -467,8 +467,6 @@ public static partial class Sortz
             if (TryOrderedNumeric(values[first..])) return;
         }
         else if (TryOrderedNumeric(values)) return;
-        if (values.Length is >= 4096 and <= 32768 && Vector512.IsHardwareAccelerated &&
-            TryRepairSingleEndpoints(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionSort(values, Comparer<float>.Default); return; }
         var bits = MemoryMarshal.Cast<float, uint>(values);
@@ -760,6 +758,7 @@ public static partial class Sortz
         if (TryOrderedInt128(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
+        if (values.Length is >= 512 and <= 2048 && TryBucketWide(values, true)) return;
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<Int128>.Default, true)) return;
         if (values.Length <= 1048576 && TryProjected128(values, Comparer<Int128>.Default, true)) return;
         var bits = MemoryMarshal.Cast<Int128, UInt128>(values);
@@ -774,9 +773,78 @@ public static partial class Sortz
         if (TryOrderedUInt128(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
+        if (values.Length is >= 512 and <= 2048 && TryBucketWide(values, false)) return;
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<UInt128>.Default, false)) return;
         if (values.Length <= 1048576 && TryProjected128(values, Comparer<UInt128>.Default, false)) return;
         SortRadix128(values);
+    }
+
+    // Distribute by the most significant digit; the signed high bit is
+    // biased without touching the actual keys. Sort each bounded bucket
+    // exactly, including values sharing their entire high 64-bit word.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool TryBucketWide<T>(Span<T> values, bool signed)
+        where T : unmanaged, IBinaryInteger<T>
+    {
+        int length = values.Length;
+        int width = Math.Clamp(BitOperations.Log2((uint)length) - 1, 8, 10);
+        int buckets = 1 << width, shift = 128 - width;
+        uint bias = signed ? (uint)(buckets >> 1) : 0;
+        Span<int> counts = stackalloc int[buckets];
+        counts.Clear();
+        ref int histogram = ref MemoryMarshal.GetReference(counts);
+        ref T input = ref MemoryMarshal.GetReference(values);
+        for (int i = 0; i < length; i++)
+        {
+            uint digit = (uint)(Unsafe.As<T, UInt128>(ref Unsafe.Add(ref input, i)) >> shift) ^ bias;
+            if (++Unsafe.Add(ref histogram, (int)digit) > 32)
+                return false;
+        }
+        PrefixPrimitive(counts);
+        Span<T> scratch = stackalloc T[length];
+        ref T output = ref MemoryMarshal.GetReference(scratch);
+        for (int i = 0; i < length; i++)
+        {
+            T value = Unsafe.Add(ref input, i);
+            uint digit = (uint)(Unsafe.As<T, UInt128>(ref value) >> shift) ^ bias;
+            Unsafe.Add(ref output, Unsafe.Add(ref histogram, (int)digit)++) = value;
+        }
+
+        int start = 0;
+        for (int b = 0; b < buckets; b++)
+        {
+            int end = Unsafe.Add(ref histogram, b);
+            int size = end - start;
+            if (size == 0) continue;
+            ref T src = ref Unsafe.Add(ref output, start);
+            ref T dst = ref Unsafe.Add(ref input, start);
+            T first = src;
+            if (size == 1) dst = first;
+            else if (size == 2)
+            {
+                T second = Unsafe.Add(ref src, 1);
+                bool swap = first > second;
+                dst = swap ? second : first;
+                Unsafe.Add(ref dst, 1) = swap ? first : second;
+            }
+            else
+            {
+                dst = first;
+                for (int i = 1; i < size; i++)
+                {
+                    T value = Unsafe.Add(ref src, i);
+                    int j = i;
+                    while (j > 0 && Unsafe.Add(ref dst, j - 1) > value)
+                    {
+                        Unsafe.Add(ref dst, j) = Unsafe.Add(ref dst, j - 1);
+                        j--;
+                    }
+                    Unsafe.Add(ref dst, j) = value;
+                }
+            }
+            start = end;
+        }
+        return true;
     }
 
     private static void SortRadix128(Span<UInt128> values)

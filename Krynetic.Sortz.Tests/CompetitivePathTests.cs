@@ -552,4 +552,49 @@ public sealed class CompetitivePathTests
             Assert.Equal(expectedBits, actual.Select(BitConverter.SingleToInt32Bits).Order().ToArray());
         }
     }
+
+    [Theory]
+    [InlineData(511)]
+    [InlineData(512)]
+    [InlineData(1024)]
+    [InlineData(2048)]
+    [InlineData(2049)]
+    public void WideBucketsPreserveFullWidthKeysAndSignedOrder(int count)
+    {
+        var random = new Random(count);
+        var unsigned = new UInt128[count];
+        for (int trial = 0; trial < 4; trial++)
+        {
+            random.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(unsigned.AsSpan()));
+            if (trial == 1)
+                for (int i = 0; i < count; i++)
+                    unsigned[i] = (unsigned[i] & ulong.MaxValue) | ((UInt128)0xABCDEFUL << 64);
+            if (trial == 2)
+                for (int i = 0; i < count; i++)
+                    unsigned[i] = i % 3 == 0 ? UInt128.MaxValue : UInt128.Zero;
+            unsigned[0] = UInt128.Zero;
+            unsigned[1] = UInt128.MaxValue;
+            unsigned[2] = UInt128.One << 127;
+            var signed = unsigned.Select(x => unchecked((Int128)x)).ToArray();
+            if (trial == 3)
+            {
+                Array.Sort(unsigned);
+                Array.Sort(signed);
+                for (int i = 0; i < count / 31; i++)
+                {
+                    int x = random.Next(count), y = random.Next(count);
+                    (unsigned[x], unsigned[y]) = (unsigned[y], unsigned[x]);
+                    (signed[x], signed[y]) = (signed[y], signed[x]);
+                }
+            }
+            var expectedUnsigned = unsigned.ToArray();
+            var expectedSigned = signed.ToArray();
+            Array.Sort(expectedUnsigned);
+            Array.Sort(expectedSigned);
+            Sortz.Sort(unsigned.AsSpan());
+            Sortz.Sort(signed.AsSpan());
+            Assert.Equal(expectedUnsigned, unsigned);
+            Assert.Equal(expectedSigned, signed);
+        }
+    }
 }

@@ -260,6 +260,30 @@ public static partial class Sortz
                             if (run != width) break;
                         }
                     }
+                    else if ((typeof(T) == typeof(Int128) || typeof(T) == typeof(UInt128)) &&
+                        Vector512.IsHardwareAccelerated && BitConverter.IsLittleEndian)
+                    {
+                        // Each 128-bit value occupies two 64-bit lanes.
+                        // High halves decide order unless they are equal.
+                        ref ulong words = ref Unsafe.As<T, ulong>(ref data);
+                        while (end <= length - 4)
+                        {
+                            var a = Vector512.LoadUnsafe(ref words, (nuint)(end - 1) * 2);
+                            var b = Vector512.LoadUnsafe(ref words, (nuint)end * 2);
+                            ulong low = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(a, b));
+                            ulong high = typeof(T) == typeof(Int128)
+                                ? Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(a.AsInt64(), b.AsInt64())) >> 1
+                                : low >> 1;
+                            ulong equal = Vector512.ExtractMostSignificantBits(Vector512.Equals(a, b)) >> 1;
+                            ulong inversions = (high | (equal & low)) & 0x55UL;
+                            if (inversions != 0)
+                            {
+                                end += BitOperations.TrailingZeroCount(inversions) >> 1;
+                                break;
+                            }
+                            end += 4;
+                        }
+                    }
                     else if (Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported)
                     {
                         int width = Vector256<T>.Count;
