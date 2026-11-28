@@ -80,7 +80,9 @@ public static partial class Sortz
 
     private static void SortByte(Span<byte> values)
     {
-        if (!TryOrderedNumeric(values)) SortByteCore(values, 0);
+        if (TryOrderedNumeric(values)) return;
+        if (values.Length == 128 && Avx512BW.IsSupported && TryRepairByte128(values)) return;
+        SortByteCore(values, 0);
     }
     private static void SortSByte(Span<sbyte> values)
     {
@@ -331,6 +333,7 @@ public static partial class Sortz
         if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
             TryRepairSmallInteger(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
+        if (values.Length is >= 512 and <= 2048 && TryBucketUInt64(values)) return;
         SortPrimitiveUInt64(values);
     }
 
@@ -1105,6 +1108,7 @@ public static partial class Sortz
     private static void SortDecimal(Span<decimal> values)
     {
         if (TryOrdered(values, Comparer<decimal>.Default)) return;
+        if (values.Length is >= 64 and <= 128 && TryRepairSmallDecimal(values)) return;
         if (values.Length is >= 64 and <= 65536 && TryProjectedCompact(values, new DecimalComparer(), false)) return;
         if (values.Length >= 64 && values.Length <= 1048576 && TryProjected128(values, new DecimalComparer(), false)) return;
         // Decimal is not a CLR primitive. Keep exact comparisons and avoid

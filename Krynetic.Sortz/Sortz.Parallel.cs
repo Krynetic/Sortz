@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -85,7 +86,7 @@ public static partial class Sortz
             {
                 int start = ParallelBoundary(length, worker, workers);
                 int end = ParallelBoundary(length, worker + 1, workers);
-                Sort(first.AsSpan(start, end - start), comparer);
+                SortComparableParallelChunk(first.AsSpan(start, end - start), comparer);
             });
 
             T[] source = first, target = second;
@@ -119,6 +120,250 @@ public static partial class Sortz
             if (second is not null) pool.Return(second);
             pool.Return(first);
         }
+    }
+
+    // Parallel sorting is only dispatched for non-string reference types
+    // implementing IComparable<T> with their default comparer.
+    private static void SortComparableParallelChunk<T>(Span<T> values, IComparer<T> comparer)
+    {
+        if (TryOrdered(values, comparer)) return;
+        int depth = 2 * (System.Numerics.BitOperations.Log2((uint)values.Length) + 1);
+        int first = 0;
+        ref T data = ref MemoryMarshal.GetReference(values);
+        for (int i = 0; i < values.Length; i++)
+        {
+            ref T item = ref Unsafe.Add(ref data, i);
+            if (item is null)
+            {
+                ref T target = ref Unsafe.Add(ref data, first++);
+                (target, item) = (item, target);
+            }
+        }
+        var nonNull = values[first..];
+        if (nonNull.Length < 256 || !TryRepairParallelLegacy(nonNull))
+            SortComparableParallelLegacy(nonNull, depth);
+    }
+
+    // Preserve the original main-branch worker algorithms independently of
+    // sequential tuning: medium random reference benchmarks responded differently.
+    // Compact a monotonic subsequence and merge only the rejected keys.
+    // On failure restore the permutation before falling back to introsort.
+    private static bool TryRepairParallelLegacy<T>(Span<T> values)
+    {
+        int length = values.Length;
+        int disorder = 0;
+        for (int i = 1; i <= 16; i++)
+            if (((IComparable<T>)values[i]!).CompareTo(values[i - 1]) < 0 && ++disorder > 4)
+                return false;
+
+        // Reject random input before renting scratch or compacting references.
+        for (int block = 1; block <= 3; block++)
+        {
+            int start = (length >> 2) * block;
+            disorder = 0;
+            for (int i = start; i < start + 8; i++)
+                if (((IComparable<T>)values[i]!).CompareTo(values[i - 1]) < 0 && ++disorder > 2)
+                    return false;
+        }
+
+        int capacity = Math.Max(8, length >> 3);
+        T[] rented = ArrayPool<T>.Shared.Rent(capacity);
+        Span<T> rejected = rented.AsSpan(0, capacity);
+        int kept = 1, dropped = 0;
+        try
+        {
+            for (int read = 1; read < length; read++)
+            {
+                T key = values[read];
+                var comparable = (IComparable<T>)key!;
+                if (comparable.CompareTo(values[kept - 1]) >= 0)
+                {
+                    if (kept != read) values[kept] = key;
+                    kept++;
+                    continue;
+                }
+
+                int cut = kept - 1, limit = Math.Max(0, kept - 8);
+                while (cut > limit && comparable.CompareTo(values[cut - 1]) < 0)
+                    cut--;
+                bool removeSuffix = cut == 0 || comparable.CompareTo(values[cut - 1]) >= 0;
+                int count = removeSuffix ? kept - cut : 1;
+                if (count > capacity - dropped)
+                {
+                    values[read..].CopyTo(values[kept..]);
+                    rejected[..dropped].CopyTo(values[(length - dropped)..]);
+                    return false;
+                }
+
+                if (removeSuffix)
+                {
+                    values.Slice(cut, count).CopyTo(rejected[dropped..]);
+                    dropped += count;
+                    values[cut] = key;
+                    kept = cut + 1;
+                }
+                else rejected[dropped++] = key;
+            }
+
+            if (dropped == 0) return true;
+            SortComparableParallelLegacy(rejected[..dropped], 2 * (BitOperations.Log2((uint)dropped) + 1));
+            int left = kept, output = length;
+            for (int right = dropped - 1; right >= 0; right--)
+            {
+                T key = rejected[right];
+                var comparable = (IComparable<T>)key!;
+                int lo = 0, hi = left;
+                while (lo < hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (comparable.CompareTo(values[mid]) < 0) hi = mid;
+                    else lo = mid + 1;
+                }
+
+                int count = left - lo;
+                output -= count;
+                if (count != 0) values.Slice(lo, count).CopyTo(values[output..]);
+                values[--output] = key;
+                left = lo;
+            }
+            return true;
+        }
+        finally
+        {
+            ArrayPool<T>.Shared.Return(rented, clearArray: true);
+        }
+    }
+
+    private static void SortComparableParallelLegacy<T>(Span<T> values, int depth)
+    {
+        while (values.Length > 16)
+        {
+            if (depth-- == 0)
+            {
+                HeapSort(values, Comparer<T>.Default);
+                return;
+            }
+
+            ref T data = ref MemoryMarshal.GetReference(values);
+            int last = values.Length - 1, middle = last >> 1;
+            T a = data, b = Unsafe.Add(ref data, middle), c = Unsafe.Add(ref data, last);
+            if (((IComparable<T>)a!).CompareTo(b) > 0) (a, b) = (b, a);
+            if (((IComparable<T>)a!).CompareTo(c) > 0) (a, c) = (c, a);
+            if (((IComparable<T>)b!).CompareTo(c) > 0) (b, c) = (c, b);
+            data = a;
+            Unsafe.Add(ref data, middle) = Unsafe.Add(ref data, last - 1);
+            Unsafe.Add(ref data, last - 1) = b;
+            Unsafe.Add(ref data, last) = c;
+
+            var pivot = (IComparable<T>)b!;
+            int left;
+            if (values.Length >= 256)
+                left = PartitionComparableIndexed(ref data, last - 2, pivot);
+            else
+            {
+                left = 0;
+                int right = last - 1;
+                while (true)
+                {
+                    do { left++; } while (left < last - 1 &&
+                        pivot.CompareTo(Unsafe.Add(ref data, left)) > 0);
+                    do { right--; } while (right > 0 &&
+                        pivot.CompareTo(Unsafe.Add(ref data, right)) < 0);
+                    if (left >= right) break;
+                    ref T l = ref Unsafe.Add(ref data, left);
+                    ref T r = ref Unsafe.Add(ref data, right);
+                    (l, r) = (r, l);
+                }
+            }
+
+            Unsafe.Add(ref data, last - 1) = Unsafe.Add(ref data, left);
+            Unsafe.Add(ref data, left) = b;
+            Span<T> lower = values[..left], upper = values[(left + 1)..];
+            if (lower.Length < upper.Length)
+            {
+                SortComparableParallelLegacy(lower, depth);
+                values = upper;
+            }
+            else
+            {
+                SortComparableParallelLegacy(upper, depth);
+                values = lower;
+            }
+        }
+
+        ref T input = ref MemoryMarshal.GetReference(values);
+        for (int i = 1; i < values.Length; i++)
+        {
+            T key = Unsafe.Add(ref input, i);
+            var comparable = (IComparable<T>)key!;
+            if (comparable.CompareTo(Unsafe.Add(ref input, i - 1)) >= 0)
+                continue;
+            int j = i;
+            do
+            {
+                Unsafe.Add(ref input, j) = Unsafe.Add(ref input, j - 1);
+                j--;
+            } while (j > 0 && comparable.CompareTo(Unsafe.Add(ref input, j - 1)) < 0);
+            Unsafe.Add(ref input, j) = key;
+        }
+    }
+
+    private static int PartitionComparableIndexed<T>(ref T data, int right, IComparable<T> pivot)
+    {
+        const int Block = 32;
+        Span<int> indices = stackalloc int[Block * 2];
+        ref int leftIndices = ref MemoryMarshal.GetReference(indices);
+        ref int rightIndices = ref Unsafe.Add(ref leftIndices, Block);
+        int left = 1, lc = 0, rc = 0, li = 0, ri = 0;
+
+        while (right - left + 1 >= Block * 2)
+        {
+            if (lc == 0)
+            {
+                li = 0;
+                for (int i = 0; i < Block; i++)
+                {
+                    Unsafe.Add(ref leftIndices, lc) = i;
+                    lc += pivot.CompareTo(Unsafe.Add(ref data, left + i)) <= 0 ? 1 : 0;
+                }
+            }
+
+            if (rc == 0)
+            {
+                ri = 0;
+                for (int i = 0; i < Block; i++)
+                {
+                    Unsafe.Add(ref rightIndices, rc) = i;
+                    rc += pivot.CompareTo(Unsafe.Add(ref data, right - i)) >= 0 ? 1 : 0;
+                }
+            }
+
+            int swaps = Math.Min(lc, rc);
+            for (int i = 0; i < swaps; i++)
+            {
+                ref T a = ref Unsafe.Add(ref data, left + Unsafe.Add(ref leftIndices, li + i));
+                ref T b = ref Unsafe.Add(ref data, right - Unsafe.Add(ref rightIndices, ri + i));
+                (a, b) = (b, a);
+            }
+
+            lc -= swaps; rc -= swaps; li += swaps; ri += swaps;
+            if (lc == 0) left += Block;
+            if (rc == 0) right -= Block;
+        }
+
+        // Any partially consumed block remains inside this scalar tail.
+        while (left <= right)
+        {
+            while (left <= right && pivot.CompareTo(Unsafe.Add(ref data, left)) > 0)
+                left++;
+            while (left <= right && pivot.CompareTo(Unsafe.Add(ref data, right)) < 0)
+                right--;
+            if (left > right) break;
+            ref T a = ref Unsafe.Add(ref data, left++);
+            ref T b = ref Unsafe.Add(ref data, right--);
+            (a, b) = (b, a);
+        }
+        return left;
     }
 
     // Find a diagonal in the merge matrix. Equal values are consumed from the

@@ -359,6 +359,8 @@ public sealed class CompetitivePathTests
     [InlineData(255)]
     [InlineData(256)]
     [InlineData(257)]
+    [InlineData(1024)]
+    [InlineData(10000)]
     public void SparseReferenceRepairPreservesReferencesAndOrdering(int length)
     {
         var random = new Random(length * 73);
@@ -393,5 +395,244 @@ public sealed class CompetitivePathTests
         Array.Sort(expected, comparer);
         Sortz.Sort(actual.AsSpan(), comparer);
         Assert.Equal(expected, actual);
+    }
+
+    [Theory]
+    [InlineData(128)]
+    [InlineData(256)]
+    [InlineData(1024)]
+    [InlineData(2048)]
+    [InlineData(10000)]
+    public void ComparablePartitionPreservesDuplicateKeysNullsAndIdentity(int length)
+    {
+        var random = new Random(length);
+        for (int pattern = 0; pattern < 5; pattern++)
+        {
+            ComparableItem?[] actual = Enumerable.Range(0, length).Select(i =>
+                pattern == 4 && i % 17 == 0 ? null : new ComparableItem(pattern switch
+                {
+                    0 => random.Next(),
+                    1 => random.Next(4),
+                    2 => i <= length / 2 ? i : length - i,
+                    3 => i,
+                    _ => random.Next(32)
+                }, i)).ToArray();
+            if (pattern == 3)
+                for (int i = 0; i < length / 31; i++)
+                {
+                    int a = random.Next(length), b = random.Next(length);
+                    (actual[a], actual[b]) = (actual[b], actual[a]);
+                }
+            var expected = (ComparableItem?[])actual.Clone();
+            Array.Sort(expected);
+            Sortz.Sort(actual.AsSpan());
+            for (int i = 0; i < length; i++)
+                Assert.Equal(0, Comparer<ComparableItem?>.Default.Compare(expected[i], actual[i]));
+            Assert.Equal(expected.Select(x => x?.Id).OrderBy(x => x),
+                actual.Select(x => x?.Id).OrderBy(x => x));
+        }
+    }
+
+    [Theory]
+    [InlineData(511)]
+    [InlineData(512)]
+    [InlineData(1024)]
+    [InlineData(2048)]
+    [InlineData(2049)]
+    public void MediumUnsignedBucketsHandleSkewAndFullWidthKeys(int length)
+    {
+        var random = new Random(length);
+        for (int pattern = 0; pattern < 4; pattern++)
+        {
+            ulong[] actual = new ulong[length];
+            random.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(actual.AsSpan()));
+            for (int i = 0; i < length; i++)
+                actual[i] = pattern switch
+                {
+                    1 => actual[i] & 1023,
+                    2 => (actual[i] & 0x0000FFFFFFFFFFFFUL) | 0xFE00000000000000UL,
+                    3 => i % 2 == 0 ? ulong.MaxValue : actual[i],
+                    _ => actual[i]
+                };
+            var expected = (ulong[])actual.Clone();
+            Array.Sort(expected);
+            Sortz.Sort(actual.AsSpan());
+            Assert.Equal(expected, actual);
+        }
+    }
+
+    [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(127)]
+    [InlineData(128)]
+    [InlineData(129)]
+    [InlineData(1024)]
+    public void SparseDecimalsPreserveOriginalEncodings(int length)
+    {
+        var random = new Random(length);
+        decimal[] actual = Enumerable.Range(0, length)
+            .Select(i => new decimal(random.Next(), random.Next(), random.Next(),
+                (i & 1) != 0, (byte)random.Next(29))).ToArray();
+        Array.Sort(actual);
+        for (int i = 0; i < length / 31; i++)
+        {
+            int a = random.Next(length), b = random.Next(length);
+            (actual[a], actual[b]) = (actual[b], actual[a]);
+        }
+        var expected = (decimal[])actual.Clone();
+        Array.Sort(expected);
+        string[] encodings = actual.Select(x => string.Join(",", decimal.GetBits(x))).OrderBy(x => x).ToArray();
+        Sortz.Sort(actual.AsSpan());
+        Assert.Equal(expected, actual);
+        Assert.Equal(encodings, actual.Select(x => string.Join(",", decimal.GetBits(x))).OrderBy(x => x).ToArray());
+    }
+
+    [Fact]
+    public void ByteEndpointRepairPreservesAllValuesAndSliceBoundaries()
+    {
+        var random = new Random(2811);
+        for (int trial = 0; trial < 256; trial++)
+        {
+            byte[] actual = new byte[130];
+            random.NextBytes(actual);
+            actual[0] = 241;
+            actual[^1] = 19;
+            Span<byte> slice = actual.AsSpan(1, 128);
+            if (trial % 3 != 0)
+            {
+                slice.Sort();
+                (slice[63], slice[64]) = (slice[64], slice[63]);
+                for (int j = 0; j < trial % 24; j++)
+                {
+                    int a = random.Next(128), b = random.Next(128);
+                    (slice[a], slice[b]) = (slice[b], slice[a]);
+                }
+            }
+            byte[] expected = slice.ToArray();
+            Array.Sort(expected);
+            Sortz.Sort(slice);
+            Assert.Equal(expected, slice.ToArray());
+            Assert.Equal((byte)241, actual[0]);
+            Assert.Equal((byte)19, actual[^1]);
+        }
+    }
+
+    [Theory]
+    [InlineData(4095)]
+    [InlineData(4096)]
+    [InlineData(4097)]
+    [InlineData(10000)]
+    [InlineData(32768)]
+    public void SingleEndpointRepairPreservesEveryBitPattern(int count)
+    {
+        var random = new Random(count);
+        float[] actual = new float[count];
+        for (int trial = 0; trial < 5; trial++)
+        {
+            for (int i = 0; i < count; i++)
+                actual[i] = BitConverter.Int32BitsToSingle((int)random.NextInt64(int.MinValue, (long)int.MaxValue + 1));
+            actual[0] = BitConverter.Int32BitsToSingle(unchecked((int)0xFFC00001));
+            actual[1] = BitConverter.Int32BitsToSingle(0x7FC00001);
+            actual[2] = 0f;
+            actual[3] = -0f;
+            if (trial != 0)
+            {
+                Array.Sort(actual);
+                for (int i = 0; i < count / (trial == 4 ? 8 : 31); i++)
+                {
+                    int a = random.Next(count), b = random.Next(count);
+                    (actual[a], actual[b]) = (actual[b], actual[a]);
+                }
+            }
+            var expectedBits = actual.Select(BitConverter.SingleToInt32Bits).Order().ToArray();
+            Sortz.Sort(actual.AsSpan());
+            for (int i = 1; i < count; i++)
+                Assert.True(actual[i - 1].CompareTo(actual[i]) <= 0);
+            Assert.Equal(expectedBits, actual.Select(BitConverter.SingleToInt32Bits).Order().ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData(511)]
+    [InlineData(512)]
+    [InlineData(1024)]
+    [InlineData(2048)]
+    [InlineData(2049)]
+    public void WideBucketsPreserveFullWidthKeysAndSignedOrder(int count)
+    {
+        var random = new Random(count);
+        var unsigned = new UInt128[count];
+        for (int trial = 0; trial < 4; trial++)
+        {
+            random.NextBytes(System.Runtime.InteropServices.MemoryMarshal.AsBytes(unsigned.AsSpan()));
+            if (trial == 1)
+                for (int i = 0; i < count; i++)
+                    unsigned[i] = (unsigned[i] & ulong.MaxValue) | ((UInt128)0xABCDEFUL << 64);
+            if (trial == 2)
+                for (int i = 0; i < count; i++)
+                    unsigned[i] = i % 3 == 0 ? UInt128.MaxValue : UInt128.Zero;
+            unsigned[0] = UInt128.Zero;
+            unsigned[1] = UInt128.MaxValue;
+            unsigned[2] = UInt128.One << 127;
+            var signed = unsigned.Select(x => unchecked((Int128)x)).ToArray();
+            if (trial == 3)
+            {
+                Array.Sort(unsigned);
+                Array.Sort(signed);
+                for (int i = 0; i < count / 31; i++)
+                {
+                    int x = random.Next(count), y = random.Next(count);
+                    (unsigned[x], unsigned[y]) = (unsigned[y], unsigned[x]);
+                    (signed[x], signed[y]) = (signed[y], signed[x]);
+                }
+            }
+            var expectedUnsigned = unsigned.ToArray();
+            var expectedSigned = signed.ToArray();
+            Array.Sort(expectedUnsigned);
+            Array.Sort(expectedSigned);
+            Sortz.Sort(unsigned.AsSpan());
+            Sortz.Sort(signed.AsSpan());
+            Assert.Equal(expectedUnsigned, unsigned);
+            Assert.Equal(expectedSigned, signed);
+        }
+    }
+
+    [Fact]
+    public void DenseDoubleNetworkPreservesFullPrecisionAndPayloads()
+    {
+        var random = new Random(743);
+        var values = new double[128];
+        for (int trial = 0; trial < 64; trial++)
+        {
+            for (int i = 0; i < values.Length; i++)
+            {
+                long bits = random.NextInt64();
+                if ((i & 1) != 0) bits |= long.MinValue;
+                if (trial % 4 == 1) bits = (bits & 0xFFFFFL) | 0x3FF0000000000000L;
+                values[i] = BitConverter.Int64BitsToDouble(bits);
+                if (trial % 4 != 2 && double.IsNaN(values[i]))
+                    values[i] = i;
+            }
+            values[0] = double.NegativeInfinity;
+            values[1] = double.PositiveInfinity;
+            values[2] = -0d;
+            values[3] = 0d;
+            if (trial % 4 == 2)
+            {
+                values[126] = BitConverter.Int64BitsToDouble(unchecked((long)0xFFF8000000000123UL));
+                values[127] = BitConverter.Int64BitsToDouble(0x7FF8000000000456L);
+            }
+            if (trial % 4 == 3)
+            {
+                Array.Sort(values);
+                (values[17], values[110]) = (values[110], values[17]);
+            }
+            var expectedBits = values.Select(BitConverter.DoubleToInt64Bits).Order().ToArray();
+            Sortz.Sort(values.AsSpan());
+            for (int i = 1; i < values.Length; i++)
+                Assert.True(values[i - 1].CompareTo(values[i]) <= 0);
+            Assert.Equal(expectedBits, values.Select(BitConverter.DoubleToInt64Bits).Order().ToArray());
+        }
     }
 }

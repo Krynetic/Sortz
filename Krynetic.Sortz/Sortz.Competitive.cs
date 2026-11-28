@@ -189,6 +189,84 @@ public static partial class Sortz
             Vector512.LoadUnsafe(ref data, (nuint)left),
             Vector512.LoadUnsafe(ref data, (nuint)(left + 1))));
 
+    // Two overlapping vectors cover all 127 adjacent byte pairs. Repair
+    // only sparse inversion endpoints; the SIMD network handles dense input
+    // or an unsuccessful repair of the still-valid permutation.
+    private static bool TryRepairByte128(Span<byte> values)
+    {
+        ref byte data = ref MemoryMarshal.GetReference(values);
+        ulong a = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+            Vector512.LoadUnsafe(ref data), Vector512.LoadUnsafe(ref data, 1)));
+        if (BitOperations.PopCount(a) > 12) return false;
+        ulong b = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+            Vector512.LoadUnsafe(ref data, 63), Vector512.LoadUnsafe(ref data, 64)));
+        ulong low = a | (a << 1);
+        ulong high = b | (b >> 1) | (a >> 63);
+        // b bit zero represents pair (63,64); all other bits represent
+        // right endpoints in the upper half.
+        int count = BitOperations.PopCount(low) + BitOperations.PopCount(high);
+        if (count > 32) return false;
+        if (count == 0) return true;
+        Span<byte> candidates = stackalloc byte[32];
+        int n = 0;
+        for (ulong bits = low; bits != 0; bits &= bits - 1)
+            candidates[n++] = Unsafe.Add(ref data, BitOperations.TrailingZeroCount(bits));
+        for (ulong bits = high; bits != 0; bits &= bits - 1)
+            candidates[n++] = Unsafe.Add(ref data, 64 + BitOperations.TrailingZeroCount(bits));
+        candidates[..count].Sort();
+        n = 0;
+        for (ulong bits = low; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref data, BitOperations.TrailingZeroCount(bits)) = candidates[n++];
+        for (ulong bits = high; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref data, 64 + BitOperations.TrailingZeroCount(bits)) = candidates[n++];
+        return !Vector512.GreaterThanAny(Vector512.LoadUnsafe(ref data), Vector512.LoadUnsafe(ref data, 1)) &&
+            !Vector512.GreaterThanAny(Vector512.LoadUnsafe(ref data, 63), Vector512.LoadUnsafe(ref data, 64));
+    }
+
+    // Exact sparse repair for decimal: unlike compaction, do not move the
+    // ordered majority or rent storage. Reject random inputs early and
+    // validate all boundaries of the candidate permutation before writing.
+    private static bool TryRepairSmallDecimal(Span<decimal> values)
+    {
+        ref decimal data = ref MemoryMarshal.GetReference(values);
+        int length = values.Length;
+        Span<int> positions = stackalloc int[32];
+        Span<decimal> candidates = stackalloc decimal[32];
+        int count = 0, last = -1, inversions = 0;
+        for (int i = 1; i < length; i++)
+        {
+            if (decimal.Compare(Unsafe.Add(ref data, i - 1), Unsafe.Add(ref data, i)) <= 0)
+                continue;
+            if (++inversions > 16 || (i <= 16 && inversions > 4)) return false;
+            if (last != i - 1)
+            {
+                if (count == 32) return false;
+                positions[count] = i - 1;
+                candidates[count++] = Unsafe.Add(ref data, i - 1);
+            }
+            if (count == 32) return false;
+            positions[count] = i;
+            candidates[count++] = Unsafe.Add(ref data, i);
+            last = i;
+        }
+        if (count == 0) return true;
+        candidates[..count].Sort();
+        for (int i = 0; i < count; i++)
+        {
+            int position = positions[i];
+            decimal value = candidates[i];
+            if (position != 0 && (i == 0 || positions[i - 1] != position - 1) &&
+                decimal.Compare(Unsafe.Add(ref data, position - 1), value) > 0)
+                return false;
+            if (position + 1 != length && (i + 1 == count || positions[i + 1] != position + 1) &&
+                decimal.Compare(value, Unsafe.Add(ref data, position + 1)) > 0)
+                return false;
+        }
+        for (int i = 0; i < count; i++)
+            Unsafe.Add(ref data, positions[i]) = candidates[i];
+        return true;
+    }
+
     // Direct repair for supported 32/64-bit integer lanes. On failure the
     // input is still a permutation, so the existing SIMD sort remains exact.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
