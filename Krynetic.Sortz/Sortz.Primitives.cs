@@ -773,7 +773,6 @@ public static partial class Sortz
         if (TryOrderedUInt128(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
-        if (values.Length is >= 512 and <= 2048 && TryBucketWide(values, false)) return;
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<UInt128>.Default, false)) return;
         if (values.Length <= 1048576 && TryProjected128(values, Comparer<UInt128>.Default, false)) return;
         SortRadix128(values);
@@ -788,7 +787,7 @@ public static partial class Sortz
     {
         int length = values.Length;
         int width = Math.Clamp(BitOperations.Log2((uint)length) - 1, 8, 10);
-        int buckets = 1 << width, shift = 128 - width;
+        int buckets = 1 << width, shift = 64 - width;
         uint bias = signed ? (uint)(buckets >> 1) : 0;
         Span<int> counts = stackalloc int[buckets];
         counts.Clear();
@@ -796,7 +795,8 @@ public static partial class Sortz
         ref T input = ref MemoryMarshal.GetReference(values);
         for (int i = 0; i < length; i++)
         {
-            uint digit = (uint)(Unsafe.As<T, UInt128>(ref Unsafe.Add(ref input, i)) >> shift) ^ bias;
+            ulong high = (ulong)(Unsafe.As<T, UInt128>(ref Unsafe.Add(ref input, i)) >> 64);
+            uint digit = (uint)(high >> shift) ^ bias;
             if (++Unsafe.Add(ref histogram, (int)digit) > 32)
                 return false;
         }
@@ -806,7 +806,8 @@ public static partial class Sortz
         for (int i = 0; i < length; i++)
         {
             T value = Unsafe.Add(ref input, i);
-            uint digit = (uint)(Unsafe.As<T, UInt128>(ref value) >> shift) ^ bias;
+            ulong high = (ulong)(Unsafe.As<T, UInt128>(ref value) >> 64);
+            uint digit = (uint)(high >> shift) ^ bias;
             Unsafe.Add(ref output, Unsafe.Add(ref histogram, (int)digit)++) = value;
         }
 

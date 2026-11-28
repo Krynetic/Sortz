@@ -1725,7 +1725,18 @@ public static partial class Sortz
         // Exact collision repair retains every original bit pattern.
         if (Vector512.IsHardwareAccelerated && numbers.Length is >= 64 and <= 256)
         {
-            SortSmallDoubleProjected(numbers);
+            // Dense 128-element input can use the existing register-resident
+            // full-width network without key packing, gathering or collision
+            // repair. Sparse inputs keep the projected endpoint repair.
+            if (numbers.Length == 128 && HasDenseDoubleDisorder(numbers))
+            {
+                Span<ulong> exact = MemoryMarshal.Cast<double, ulong>(numbers);
+                TransformDoubleKeys(exact, false);
+                try { SimdSort.SortUInt64(exact); }
+                finally { TransformDoubleKeys(exact, true); }
+            }
+            else
+                SortSmallDoubleProjected(numbers);
             return;
         }
 
@@ -1753,6 +1764,17 @@ public static partial class Sortz
         {
             TransformDoubleKeys(bits, true);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasDenseDoubleDisorder(ReadOnlySpan<double> values)
+    {
+        ref double data = ref MemoryMarshal.GetReference(values);
+        ulong first = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+            Vector512.LoadUnsafe(ref data), Vector512.LoadUnsafe(ref data, 1)));
+        ulong second = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+            Vector512.LoadUnsafe(ref data, 8), Vector512.LoadUnsafe(ref data, 9)));
+        return BitOperations.PopCount(first | (second << 8)) > 4;
     }
 
     private static bool ContainsNaN(ReadOnlySpan<double> values)

@@ -597,4 +597,42 @@ public sealed class CompetitivePathTests
             Assert.Equal(expectedSigned, signed);
         }
     }
+
+    [Fact]
+    public void DenseDoubleNetworkPreservesFullPrecisionAndPayloads()
+    {
+        var random = new Random(743);
+        var values = new double[128];
+        for (int trial = 0; trial < 64; trial++)
+        {
+            for (int i = 0; i < values.Length; i++)
+            {
+                long bits = random.NextInt64();
+                if ((i & 1) != 0) bits |= long.MinValue;
+                if (trial % 4 == 1) bits = (bits & 0xFFFFFL) | 0x3FF0000000000000L;
+                values[i] = BitConverter.Int64BitsToDouble(bits);
+                if (trial % 4 != 2 && double.IsNaN(values[i]))
+                    values[i] = i;
+            }
+            values[0] = double.NegativeInfinity;
+            values[1] = double.PositiveInfinity;
+            values[2] = -0d;
+            values[3] = 0d;
+            if (trial % 4 == 2)
+            {
+                values[126] = BitConverter.Int64BitsToDouble(unchecked((long)0xFFF8000000000123UL));
+                values[127] = BitConverter.Int64BitsToDouble(0x7FF8000000000456L);
+            }
+            if (trial % 4 == 3)
+            {
+                Array.Sort(values);
+                (values[17], values[110]) = (values[110], values[17]);
+            }
+            var expectedBits = values.Select(BitConverter.DoubleToInt64Bits).Order().ToArray();
+            Sortz.Sort(values.AsSpan());
+            for (int i = 1; i < values.Length; i++)
+                Assert.True(values[i - 1].CompareTo(values[i]) <= 0);
+            Assert.Equal(expectedBits, values.Select(BitConverter.DoubleToInt64Bits).Order().ToArray());
+        }
+    }
 }
