@@ -174,6 +174,57 @@ public sealed class CompetitivePathTests
         }
     }
 
+    [Fact]
+    public void Sparse128ChecksEveryAdjacentBoundary()
+    {
+        double[] expected = Enumerable.Range(0, 128).Select(i => (double)(i - 64)).ToArray();
+        string[] expectedStrings = Enumerable.Range(0, 128)
+            .Select(i => string.Create(8, i, static (s, n) =>
+            {
+                s.Fill('a');
+                for (int j = 3; j >= 0; j--) { s[j] = (char)('a' + n % 26); n /= 26; }
+            })).ToArray();
+
+        for (int i = 0; i < 127; i++)
+        {
+            double[] doubles = (double[])expected.Clone();
+            string[] strings = (string[])expectedStrings.Clone();
+            (doubles[i], doubles[i + 1]) = (doubles[i + 1], doubles[i]);
+            (strings[i], strings[i + 1]) = (strings[i + 1], strings[i]);
+            Sortz.Sort(doubles.AsSpan());
+            Sortz.Sort(strings.AsSpan(), StringComparer.Ordinal);
+            Assert.Equal(expected, doubles);
+            Assert.Equal(expectedStrings, strings);
+        }
+    }
+
+    [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(128)]
+    [InlineData(1024)]
+    public void DescendingOrdinalChecksCollisionsAndLateInversions(int length)
+    {
+        var random = new Random(length * 53);
+        foreach (bool lateInversion in new[] { false, true })
+        {
+            string?[] values = Enumerable.Range(0, length).Select(i => (i % 17) switch
+            {
+                0 => null,
+                1 => "",
+                2 => "abcd",
+                3 => "abcd\0",
+                _ => "abcd" + (char)random.Next(65536)
+            }).ToArray();
+            Array.Sort(values, StringComparer.Ordinal);
+            string?[] expected = (string?[])values.Clone();
+            Array.Reverse(values);
+            if (lateInversion) (values[^4], values[^5]) = (values[^5], values[^4]);
+            Sortz.Sort(values.AsSpan(), StringComparer.Ordinal);
+            Assert.Equal(expected, values);
+        }
+    }
+
     [Theory]
     [InlineData(64)]
     [InlineData(128)]

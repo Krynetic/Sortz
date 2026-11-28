@@ -110,29 +110,42 @@ public static partial class Sortz
         if (BitOperations.PopCount(first) > 4)
             return false;
 
-        UInt128 inversions = (UInt128)first << 1;
-        int i = 17;
-        for (; i <= length - 16; i += 16)
+        int i;
+        if (length == 128)
         {
-            ulong mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
-                Vector512.LoadUnsafe(ref data, (nuint)(i - 1)),
-                Vector512.LoadUnsafe(ref data, (nuint)i)));
-            inversions |= (UInt128)mask << i;
+            // Fixed shifts avoid the variable UInt128 shifts on this hot path.
+            // Each bit denotes the LEFT endpoint of an inverted adjacent pair.
+            ulong a = first |
+                (ProjectedInversionMask(ref data, 16) << 16) |
+                (ProjectedInversionMask(ref data, 32) << 32) |
+                (ProjectedInversionMask(ref data, 48) << 48);
+            ulong b = ProjectedInversionMask(ref data, 64) |
+                (ProjectedInversionMask(ref data, 80) << 16) |
+                (ProjectedInversionMask(ref data, 96) << 32) |
+                (ProjectedInversionMask(ref data, 111) << 47);
+            low = a | (a << 1);
+            high = b | (b << 1) | (a >> 63);
         }
-        // Overlap the last vector to cover all remaining adjacent pairs.
-        if (i < length)
+        else
         {
-            int tail = length - 16;
-            ulong mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
-                Vector512.LoadUnsafe(ref data, (nuint)(tail - 1)),
-                Vector512.LoadUnsafe(ref data, (nuint)tail)));
-            inversions |= (UInt128)mask << tail;
+            UInt128 inversions = (UInt128)first << 1;
+            i = 17;
+            for (; i <= length - 16; i += 16)
+                inversions |= (UInt128)ProjectedInversionMask(ref data, i - 1) << i;
+
+            // Overlap the last vector to cover all remaining adjacent pairs.
+            if (i < length)
+            {
+                int tail = length - 16;
+                inversions |= (UInt128)ProjectedInversionMask(ref data, tail - 1) << tail;
+            }
+
+            UInt128 positions = inversions | (inversions >> 1);
+            low = (ulong)positions;
+            high = (ulong)(positions >> 64);
         }
 
-        if (inversions == 0) return true;
-        UInt128 positions = inversions | (inversions >> 1);
-        low = (ulong)positions;
-        high = (ulong)(positions >> 64);
+        if ((low | high) == 0) return true;
         int count = BitOperations.PopCount(low) + BitOperations.PopCount(high);
         if (count > 32) return false;
 
@@ -168,6 +181,12 @@ public static partial class Sortz
                 Vector512.LoadUnsafe(ref data, (nuint)(length - 16)));
         return true;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong ProjectedInversionMask(ref int data, int left) =>
+        Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+            Vector512.LoadUnsafe(ref data, (nuint)left),
+            Vector512.LoadUnsafe(ref data, (nuint)(left + 1))));
 
     // The verified sparse key repair leaves all unmarked source indices in
     // place. Gather the marked references/values before writing any of them.
