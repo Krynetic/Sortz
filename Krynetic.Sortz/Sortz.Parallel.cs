@@ -29,8 +29,25 @@ public static partial class Sortz
         first = varying = 0;
         int length = values.Length;
         if (length < 8192 || ParallelSortProcessorCount < 2 ||
-            Volatile.Read(ref parallelSortActive) != 0 ||
-            Interlocked.CompareExchange(ref parallelSortActive, 1, 0) != 0)
+            Volatile.Read(ref parallelSortActive) != 0)
+            return false;
+
+        // Parallel projection pays off on the sparse path; random inputs
+        // should avoid the array copies and scheduling overhead.
+        int disorder = 0;
+        for (int i = 1; i <= 16; i++)
+            if (decimal.Compare(values[i - 1], values[i]) > 0 && ++disorder > 4)
+                return false;
+        int stride = length >> 2;
+        for (int block = 1; block <= 3; block++)
+        {
+            disorder = 0;
+            int start = block * stride;
+            for (int i = start; i < start + 8; i++)
+                if (decimal.Compare(values[i - 1], values[i]) > 0 && ++disorder > 3)
+                    return false;
+        }
+        if (Interlocked.CompareExchange(ref parallelSortActive, 1, 0) != 0)
             return false;
 
         decimal[]? source = null;

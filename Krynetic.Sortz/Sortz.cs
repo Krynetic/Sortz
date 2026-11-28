@@ -83,7 +83,11 @@ public static partial class Sortz
             if (values.Length >= 2048 && TrySortCultureStrings(strings))
                 return;
         }
-        else if (TryOrdered(values, comparer))
+        else if (values.Length >= 2048 && !typeof(T).IsValueType &&
+            typeof(T) != typeof(string) && ReferenceEquals(comparer, Comparer<T>.Default) &&
+            ReferenceTraits<T>.Comparable
+                ? TryOrderedComparableReference(values)
+                : TryOrdered(values, comparer))
             return;
 
         if (!typeof(T).IsValueType && ReferenceEquals(comparer, Comparer<T>.Default))
@@ -1556,6 +1560,52 @@ public static partial class Sortz
         for (int i = 1; i < values.Length; i++)
             if (compare.Compare(values[i - 1], values[i], CompareOptions.None) > 0)
                 return false;
+        return true;
+    }
+
+    // Called only for default-comparable reference types. Keep the current
+    // item in a local and bind its interface directly, while matching the
+    // default comparer's null ordering exactly.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CompareOrderedReference<T>(T previous, T current)
+    {
+        if (previous is null) return current is null ? 0 : -1;
+        if (current is null) return 1;
+        return ComparableReference(previous).CompareTo(current);
+    }
+
+    private static bool TryOrderedComparableReference<T>(Span<T> values)
+    {
+        ref T data = ref MemoryMarshal.GetReference(values);
+        T previous = data;
+        int i = 1, order = 0;
+        for (; i < values.Length; i++)
+        {
+            T current = Unsafe.Add(ref data, i);
+            order = CompareOrderedReference(previous, current);
+            previous = current;
+            if (order != 0) break;
+        }
+        if (i == values.Length) return true;
+        if (order > 0)
+        {
+            for (++i; i < values.Length; i++)
+            {
+                T current = Unsafe.Add(ref data, i);
+                if (CompareOrderedReference(previous, current) < 0) return false;
+                previous = current;
+            }
+            values.Reverse();
+        }
+        else
+        {
+            for (++i; i < values.Length; i++)
+            {
+                T current = Unsafe.Add(ref data, i);
+                if (CompareOrderedReference(previous, current) > 0) return false;
+                previous = current;
+            }
+        }
         return true;
     }
 

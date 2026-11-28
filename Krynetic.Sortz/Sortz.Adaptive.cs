@@ -213,6 +213,13 @@ public static partial class Sortz
                 if (inversions > 4) return false;
             }
         }
+        else if ((typeof(T) == typeof(short) || typeof(T) == typeof(ushort)) &&
+            Vector256.IsHardwareAccelerated)
+        {
+            uint disorderMask = Vector256.ExtractMostSignificantBits(Vector256.GreaterThan(
+                Vector256.LoadUnsafe(ref data), Vector256.LoadUnsafe(ref data, 1)));
+            if (BitOperations.PopCount(disorderMask) > 4) return false;
+        }
         else
         {
             for (int i = 1; i <= 16; i++)
@@ -228,11 +235,22 @@ public static partial class Sortz
             for (int block = 1; block <= 3; block++)
             {
                 int start = stride * block;
-                inversions = 0;
-                for (int i = start; i < start + 8; i++)
-                    if (Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i)) > 0 &&
-                        ++inversions > 3)
-                        return false;
+                if ((typeof(T) == typeof(short) || typeof(T) == typeof(ushort)) &&
+                    Vector128.IsHardwareAccelerated)
+                {
+                    uint disorderMask = Vector128.ExtractMostSignificantBits(Vector128.GreaterThan(
+                        Vector128.LoadUnsafe(ref data, (nuint)(start - 1)),
+                        Vector128.LoadUnsafe(ref data, (nuint)start)));
+                    if (BitOperations.PopCount(disorderMask) > 3) return false;
+                }
+                else
+                {
+                    inversions = 0;
+                    for (int i = start; i < start + 8; i++)
+                        if (Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i)) > 0 &&
+                            ++inversions > 3)
+                            return false;
+                }
             }
         }
 
