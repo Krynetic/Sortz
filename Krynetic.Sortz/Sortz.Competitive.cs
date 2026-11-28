@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Globalization;
 using System.Buffers.Binary;
 using System.Runtime.Intrinsics.X86;
 using System.Runtime.CompilerServices;
@@ -251,6 +252,49 @@ public static partial class Sortz
             if ((raw & ~mask) != repeatedBase) return false;
             ulong prefix = Bmi2.X64.ParallelBitExtract(BinaryPrimitives.ReverseEndianness(raw), reversedMask);
             Unsafe.Add(ref destination, i) = (int)((prefix << indexBits) | (uint)i);
+        }
+        return true;
+    }
+
+    // The default string comparer is culture-sensitive. Capture the current
+    // CompareInfo once, avoid repeated comparer dispatch, and keep the two
+    // monotonic directions in separate loops. Equal collation keys are valid.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool TryOrderedCultureStrings(Span<string?> values)
+    {
+        CompareInfo compare = CultureInfo.CurrentCulture.CompareInfo;
+        ref string? data = ref MemoryMarshal.GetReference(values);
+        string? previous = data;
+        int length = values.Length;
+        int i = 1, order = 0;
+        for (; i < length; i++)
+        {
+            string? current = Unsafe.Add(ref data, i);
+            order = compare.Compare(previous, current, CompareOptions.None);
+            previous = current;
+            if (order != 0) break;
+        }
+        if (i == length) return true;
+        if (order > 0)
+        {
+            for (++i; i < length; i++)
+            {
+                string? current = Unsafe.Add(ref data, i);
+                if (compare.Compare(previous, current, CompareOptions.None) < 0)
+                    return false;
+                previous = current;
+            }
+            values.Reverse();
+        }
+        else
+        {
+            for (++i; i < length; i++)
+            {
+                string? current = Unsafe.Add(ref data, i);
+                if (compare.Compare(previous, current, CompareOptions.None) > 0)
+                    return false;
+                previous = current;
+            }
         }
         return true;
     }

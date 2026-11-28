@@ -236,6 +236,51 @@ public sealed class CompetitivePathTests
     }
 
     [Theory]
+    [InlineData("en-US")]
+    [InlineData("sv-SE")]
+    [InlineData("tr-TR")]
+    [InlineData("de-DE")]
+    public void CultureOrderedFastPathPreservesDefaultComparerSemantics(string culture)
+    {
+        var originalCulture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture =
+                System.Globalization.CultureInfo.GetCultureInfo(culture);
+            string?[] alphabet = [null, "", "a", "A", "å", "ä", "ö", "z", "İ", "ı", "I",
+                "i", "ß", "ss", "é", "e\u0301", "a\0", "a-", "a!", "😀", "œ"];
+            var random = new Random(733);
+            foreach (int length in new[] { 63, 64, 128, 1024, 2048 })
+            {
+                string?[] expected = Enumerable.Range(0, length)
+                    .Select(_ => alphabet[random.Next(alphabet.Length)]).ToArray();
+                Array.Sort(expected, Comparer<string?>.Default);
+                for (int pattern = 0; pattern < 3; pattern++)
+                {
+                    string?[] values = (string?[])expected.Clone();
+                    if (pattern == 1) Array.Reverse(values);
+                    if (pattern == 2)
+                        for (int i = 0; i < length; i += 31)
+                        {
+                            int j = random.Next(length);
+                            (values[i], values[j]) = (values[j], values[i]);
+                        }
+                    Sortz.Sort(values.AsSpan());
+                    for (int i = 0; i < length; i++)
+                        Assert.Equal(0, Comparer<string?>.Default.Compare(expected[i], values[i]));
+                    // Collation can consider distinct strings equal; also verify the
+                    // full ordinal multiset independently of the output order.
+                    Array.Sort(values, StringComparer.Ordinal);
+                    var ordinal = (string?[])expected.Clone();
+                    Array.Sort(ordinal, StringComparer.Ordinal);
+                    Assert.Equal(ordinal, values);
+                }
+            }
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = originalCulture; }
+    }
+
+    [Theory]
     [InlineData(64)]
     [InlineData(128)]
     [InlineData(256)]

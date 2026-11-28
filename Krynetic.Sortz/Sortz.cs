@@ -68,14 +68,13 @@ public static partial class Sortz
         }
 
         comparer ??= Comparer<T>.Default;
-        if (TryOrdered(values, comparer))
-            return;
-
         if (typeof(T) == typeof(string) && values.Length >= 64 &&
             ReferenceEquals(comparer, Comparer<T>.Default))
         {
             var strings = MemoryMarshal.CreateSpan(
                 ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(values)), values.Length);
+            if (TryOrderedCultureStrings(strings))
+                return;
             SortOrdinalPacked(strings);
             // Ordinal order often matches culture-sensitive order for identifiers.
             // Always verify against the actual comparer, never assume equivalence.
@@ -84,6 +83,8 @@ public static partial class Sortz
             if (values.Length >= 2048 && TrySortCultureStrings(strings))
                 return;
         }
+        else if (TryOrdered(values, comparer))
+            return;
 
         if (!typeof(T).IsValueType && ReferenceEquals(comparer, Comparer<T>.Default))
         {
