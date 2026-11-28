@@ -12,7 +12,7 @@ public static partial class Sortz
     // Overlapping vector loads check every adjacent pair, including boundaries.
     // Floating point NaNs fail the vector check and use the exact scalar ordering
     // in the adaptive or general sorter instead.
-    private static bool TryOrderedNumeric<T>(Span<T> values)
+    private static bool TryOrderedNumeric<T>(Span<T> values, bool reverseDescending = true)
         where T : unmanaged, IComparable<T>
     {
         ref T data = ref MemoryMarshal.GetReference(values);
@@ -44,7 +44,7 @@ public static partial class Sortz
                         Vector512.LoadUnsafe(ref data, (nuint)(length - descendingWidth)))) return false;
                     i = length;
                 }
-                values.Reverse();
+                if (reverseDescending) values.Reverse();
                 return true;
             }
             int width = Vector512<T>.Count;
@@ -95,7 +95,7 @@ public static partial class Sortz
             if (descending ? c < 0 : c > 0) return false;
         }
 
-        if (descending) values.Reverse();
+        if (descending && reverseDescending) values.Reverse();
         return true;
     }
 
@@ -205,10 +205,20 @@ public static partial class Sortz
             {
                 var a = Vector512.LoadUnsafe(ref data, (nuint)(i - 1));
                 var b = Vector512.LoadUnsafe(ref data, (nuint)i);
-                ulong ordered = Vector512.ExtractMostSignificantBits(Vector512.LessThanOrEqual(a, b));
+                var order = Vector512.LessThanOrEqual(a, b);
+                if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+                    order |= ~Vector512.Equals(a, a);
+                ulong ordered = Vector512.ExtractMostSignificantBits(order);
                 inversions += width - BitOperations.PopCount(ordered);
                 if (inversions > 4) return false;
             }
+        }
+        else if ((typeof(T) == typeof(short) || typeof(T) == typeof(ushort)) &&
+            Vector256.IsHardwareAccelerated)
+        {
+            uint disorderMask = Vector256.ExtractMostSignificantBits(Vector256.GreaterThan(
+                Vector256.LoadUnsafe(ref data), Vector256.LoadUnsafe(ref data, 1)));
+            if (BitOperations.PopCount(disorderMask) > 4) return false;
         }
         else
         {
@@ -225,11 +235,22 @@ public static partial class Sortz
             for (int block = 1; block <= 3; block++)
             {
                 int start = stride * block;
-                inversions = 0;
-                for (int i = start; i < start + 8; i++)
-                    if (Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i)) > 0 &&
-                        ++inversions > 3)
-                        return false;
+                if ((typeof(T) == typeof(short) || typeof(T) == typeof(ushort)) &&
+                    Vector128.IsHardwareAccelerated)
+                {
+                    uint disorderMask = Vector128.ExtractMostSignificantBits(Vector128.GreaterThan(
+                        Vector128.LoadUnsafe(ref data, (nuint)(start - 1)),
+                        Vector128.LoadUnsafe(ref data, (nuint)start)));
+                    if (BitOperations.PopCount(disorderMask) > 3) return false;
+                }
+                else
+                {
+                    inversions = 0;
+                    for (int i = start; i < start + 8; i++)
+                        if (Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i)) > 0 &&
+                            ++inversions > 3)
+                            return false;
+                }
             }
         }
 
@@ -254,7 +275,10 @@ public static partial class Sortz
                         {
                             var a = Vector512.LoadUnsafe(ref data, (nuint)(end - 1));
                             var b = Vector512.LoadUnsafe(ref data, (nuint)end);
-                            ulong mask = Vector512.ExtractMostSignificantBits(Vector512.LessThanOrEqual(a, b));
+                            var order = Vector512.LessThanOrEqual(a, b);
+                            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+                                order |= ~Vector512.Equals(a, a);
+                            ulong mask = Vector512.ExtractMostSignificantBits(order);
                             int run = Math.Min(width, BitOperations.TrailingZeroCount(~mask));
                             end += run;
                             if (run != width) break;
@@ -291,7 +315,10 @@ public static partial class Sortz
                         {
                             var a = Vector256.LoadUnsafe(ref data, (nuint)(end - 1));
                             var b = Vector256.LoadUnsafe(ref data, (nuint)end);
-                            uint mask = Vector256.ExtractMostSignificantBits(Vector256.LessThanOrEqual(a, b));
+                            var order = Vector256.LessThanOrEqual(a, b);
+                            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+                                order |= ~Vector256.Equals(a, a);
+                            uint mask = Vector256.ExtractMostSignificantBits(order);
                             int run = Math.Min(width, BitOperations.TrailingZeroCount(~mask));
                             end += run;
                             if (run != width) break;
@@ -304,7 +331,10 @@ public static partial class Sortz
                         {
                             var a = Vector128.LoadUnsafe(ref data, (nuint)(end - 1));
                             var b = Vector128.LoadUnsafe(ref data, (nuint)end);
-                            uint mask = Vector128.ExtractMostSignificantBits(Vector128.LessThanOrEqual(a, b));
+                            var order = Vector128.LessThanOrEqual(a, b);
+                            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+                                order |= ~Vector128.Equals(a, a);
+                            uint mask = Vector128.ExtractMostSignificantBits(order);
                             int run = Math.Min(width, BitOperations.TrailingZeroCount(~mask));
                             end += run;
                             if (run != width) break;

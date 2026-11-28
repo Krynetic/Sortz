@@ -1185,19 +1185,27 @@ public static partial class Sortz
                 keys[i] = (prefix << indexBits) | (uint)i;
             }
 
-            SortPrefix30(keys, indexBits);
-            string?[] references = ArrayPool<string?>.Shared.Rent(count);
-            Span<string?> original = references.AsSpan(0, count);
-            try
+            // Repair the compact integer projection rather than comparing
+            // the original strings. Full radix remains the dense fallback.
+            bool sparse = TrySparseRepair(keys);
+            if (!sparse) SortPrefix30(keys, indexBits);
+            if (sparse)
+                ApplyProjectedCycles(values, keys, indexMask);
+            else
             {
-                values.CopyTo(original);
-                for (int i = 0; i < count; i++)
-                    values[i] = original[(int)(keys[i] & indexMask)];
-            }
-            finally
-            {
-                original.Clear();
-                ArrayPool<string?>.Shared.Return(references);
+                string?[] references = ArrayPool<string?>.Shared.Rent(count);
+                Span<string?> original = references.AsSpan(0, count);
+                try
+                {
+                    values.CopyTo(original);
+                    for (int i = 0; i < count; i++)
+                        values[i] = original[(int)(keys[i] & indexMask)];
+                }
+                finally
+                {
+                    original.Clear();
+                    ArrayPool<string?>.Shared.Return(references);
+                }
             }
 
             ref ulong keyData = ref MemoryMarshal.GetReference(keys);
@@ -1340,7 +1348,7 @@ public static partial class Sortz
             }
         }
 
-        bool repaired = false;
+        bool repaired = false, sparse = false;
         ulong low = 0, high = 0;
         if (count <= 128 && Vector512.IsHardwareAccelerated)
         {
@@ -1349,10 +1357,16 @@ public static partial class Sortz
                 SimdSort.SortInt32(keys);
         }
         else if (count <= 256) SortInt32(keys);
-        else SortPrefix32(keys, indexBits, units * width);
+        else
+        {
+            sparse = TrySparseRepair(keys);
+            if (!sparse) SortPrefix32(keys, indexBits, units * width);
+        }
 
         if (repaired)
             ApplySparseProjectedPermutation(values, keys, indexMask, low, high);
+        else if (sparse)
+            ApplyProjectedCycles(values, keys, (int)indexMask);
         else if (count <= 128)
         {
             // Gather into the GC-tracked inline buffer, then bulk-copy the
@@ -1537,6 +1551,8 @@ public static partial class Sortz
     private static bool IsCultureOrdered(ReadOnlySpan<string?> values)
     {
         CompareInfo compare = CultureInfo.CurrentCulture.CompareInfo;
+        if (TryParallelCultureOrder(values, compare, descending: false) is bool ordered)
+            return ordered;
         for (int i = 1; i < values.Length; i++)
             if (compare.Compare(values[i - 1], values[i], CompareOptions.None) > 0)
                 return false;
@@ -1568,7 +1584,7 @@ public static partial class Sortz
 
     private static void SortDouble(Span<double> values)
     {
-        if (TryOrderedNumeric(values))
+        if (TryOrderedFloating(values))
             return;
 
         if (values.Length >= 256 && TrySparseRepair(values))

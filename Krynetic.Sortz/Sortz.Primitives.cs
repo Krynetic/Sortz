@@ -40,6 +40,11 @@ public static partial class Sortz
         Span<byte> bytes = MemoryMarshal.AsBytes(values);
         int count = 0, i = 0;
         ref byte data = ref MemoryMarshal.GetReference(bytes);
+        if (bytes.Length == 128 && Vector512.IsHardwareAccelerated)
+        {
+            SortBoolean128(ref data);
+            return;
+        }
         if (Vector512.IsHardwareAccelerated)
         {
             // Four independent masks hide compare/popcount latency.
@@ -458,15 +463,7 @@ public static partial class Sortz
 
     private static void SortSingle(Span<float> values)
     {
-        // CompareTo orders NaNs before numbers; SIMD comparisons do not.
-        // Skip a leading NaN run before checking the numeric suffix.
-        if (float.IsNaN(values[0]))
-        {
-            int first = 1;
-            while (first < values.Length && float.IsNaN(values[first])) first++;
-            if (TryOrderedNumeric(values[first..])) return;
-        }
-        else if (TryOrderedNumeric(values)) return;
+        if (TryOrderedFloating(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionSort(values, Comparer<float>.Default); return; }
         var bits = MemoryMarshal.Cast<float, uint>(values);
@@ -694,16 +691,15 @@ public static partial class Sortz
         }
 
         ref ulong words = ref Unsafe.As<Int128, ulong>(ref data);
-        for (; i <= length - 4; i += 4)
+        if (descending)
         {
-            var a = Vector512.LoadUnsafe(ref words, (nuint)(i - 1) * 2);
-            var b = Vector512.LoadUnsafe(ref words, (nuint)i * 2);
-            if (descending) (a, b) = (b, a);
-            ulong high = Vector512.ExtractMostSignificantBits(
-                Vector512.GreaterThan(a.AsInt64(), b.AsInt64())) >> 1;
-            ulong equal = Vector512.ExtractMostSignificantBits(Vector512.Equals(a, b)) >> 1;
-            ulong low = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(a, b));
-            if (((high | (equal & low)) & 0x55UL) != 0) return false;
+            for (; i <= length - 4; i += 4)
+                if (WideInversionMask(ref words, i - 1, true, true) != 0) return false;
+        }
+        else
+        {
+            for (; i <= length - 4; i += 4)
+                if (WideInversionMask(ref words, i - 1, true, false) != 0) return false;
         }
 
         for (; i < length; i++)
@@ -712,7 +708,7 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
-        if (descending) values.Reverse();
+        if (descending) ReverseWide(values);
         return true;
     }
 
@@ -733,14 +729,15 @@ public static partial class Sortz
         }
 
         ref ulong words = ref Unsafe.As<UInt128, ulong>(ref data);
-        for (; i <= length - 4; i += 4)
+        if (descending)
         {
-            var a = Vector512.LoadUnsafe(ref words, (nuint)(i - 1) * 2);
-            var b = Vector512.LoadUnsafe(ref words, (nuint)i * 2);
-            if (descending) (a, b) = (b, a);
-            ulong greater = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(a, b));
-            ulong equal = Vector512.ExtractMostSignificantBits(Vector512.Equals(a, b)) >> 1;
-            if ((((greater >> 1) | (equal & greater)) & 0x55UL) != 0) return false;
+            for (; i <= length - 4; i += 4)
+                if (WideInversionMask(ref words, i - 1, false, true) != 0) return false;
+        }
+        else
+        {
+            for (; i <= length - 4; i += 4)
+                if (WideInversionMask(ref words, i - 1, false, false) != 0) return false;
         }
 
         for (; i < length; i++)
@@ -749,7 +746,7 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
-        if (descending) values.Reverse();
+        if (descending) ReverseWide(values);
         return true;
     }
 
@@ -770,6 +767,8 @@ public static partial class Sortz
     private static void SortUnsigned128(Span<UInt128> values)
     {
         if (TryOrderedUInt128(values)) return;
+        if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
+            BitConverter.IsLittleEndian && TryRepairSmallWide(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<UInt128>.Default, false)) return;
@@ -861,7 +860,11 @@ public static partial class Sortz
             uint first = 0, varying = 0;
             Span<int> parts = stackalloc int[4];
             int index = 0;
-            if (typeof(T) == typeof(ulong) && Vector512.IsHardwareAccelerated)
+            if (typeof(T) == typeof(decimal) && length >= 8192 &&
+                TryParallelDecimalProjection(MemoryMarshal.Cast<T, decimal>(values),
+                    keys, indexMask, out first, out varying))
+                index = length;
+            else if (typeof(T) == typeof(ulong) && Vector512.IsHardwareAccelerated)
             {
                 ref ulong words = ref Unsafe.As<T, ulong>(ref input);
                 var signMask = Vector512.Create(sign);
@@ -923,15 +926,23 @@ public static partial class Sortz
             ulong sparseLow = 0, sparseHigh = 0;
             bool repaired = length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
                 TryRepairSmallProjected(keys, out sparseLow, out sparseHigh);
-            if (!repaired) SortProjectedInt32(keys, indexBits);
+            // Decimal comparisons are expensive; repair compact integer
+            // keys first, then resolve equal prefixes with the exact comparer.
+            bool sparse = !repaired && typeof(T) == typeof(decimal) && length >= 256 &&
+                TrySparseRepair(keys);
+            if (!repaired && !sparse)
+                SortProjectedInt32(keys, indexBits);
             int maxCollision = Math.Max(64, length / 8);
             for (int i = maxCollision; i < length; i += maxCollision)
                 if (((uint)keys[i] & ~indexMask) == ((uint)keys[i - maxCollision] & ~indexMask))
                     return false;
 
-            if (repaired)
+            if (repaired || sparse)
             {
-                ApplySparseProjectedPermutation(values, keys, indexMask, sparseLow, sparseHigh);
+                if (repaired)
+                    ApplySparseProjectedPermutation(values, keys, indexMask, sparseLow, sparseHigh);
+                else
+                    ApplyProjectedCycles(values, keys, (int)indexMask);
                 for (int i = 1; i < length; i++)
                 {
                     i = NextProjectedCollision(ref keyData, i, length, indexMask);
