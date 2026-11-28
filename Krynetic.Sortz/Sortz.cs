@@ -297,9 +297,9 @@ public static partial class Sortz
 
     // All values are non-null, and the caller has established IComparable<T>.
     // Bind the pivot/key interface once, then reuse it for the entire scan.
-    private static void SortComparableReference<T>(Span<T> values, int depth, bool indexedPartition = false)
+    private static void SortComparableReference<T>(Span<T> values, int depth)
     {
-        while (values.Length > 16)
+        while (values.Length > 12)
         {
             if (depth-- == 0)
             {
@@ -320,10 +320,8 @@ public static partial class Sortz
 
             var pivot = ComparableReference(b);
             int left;
-            if (values.Length >= 256)
-                left = indexedPartition
-                    ? PartitionComparableIndexed(ref data, last - 2, pivot)
-                    : PartitionComparableBlocks(ref data, last - 2, pivot);
+            if (values.Length >= 128)
+                left = PartitionComparableBlocks(ref data, last - 2, pivot);
             else
             {
                 left = 0;
@@ -346,12 +344,12 @@ public static partial class Sortz
             Span<T> lower = values[..left], upper = values[(left + 1)..];
             if (lower.Length < upper.Length)
             {
-                SortComparableReference(lower, depth, indexedPartition);
+                SortComparableReference(lower, depth);
                 values = upper;
             }
             else
             {
-                SortComparableReference(upper, depth, indexedPartition);
+                SortComparableReference(upper, depth);
                 values = lower;
             }
         }
@@ -421,6 +419,80 @@ public static partial class Sortz
             (a, b) = (b, a);
         }
         return left;
+    }
+
+    private static void SortComparableParallelLegacy<T>(Span<T> values, int depth)
+    {
+        while (values.Length > 16)
+        {
+            if (depth-- == 0)
+            {
+                HeapSort(values, Comparer<T>.Default);
+                return;
+            }
+
+            ref T data = ref MemoryMarshal.GetReference(values);
+            int last = values.Length - 1, middle = last >> 1;
+            T a = data, b = Unsafe.Add(ref data, middle), c = Unsafe.Add(ref data, last);
+            if (((IComparable<T>)a!).CompareTo(b) > 0) (a, b) = (b, a);
+            if (((IComparable<T>)a!).CompareTo(c) > 0) (a, c) = (c, a);
+            if (((IComparable<T>)b!).CompareTo(c) > 0) (b, c) = (c, b);
+            data = a;
+            Unsafe.Add(ref data, middle) = Unsafe.Add(ref data, last - 1);
+            Unsafe.Add(ref data, last - 1) = b;
+            Unsafe.Add(ref data, last) = c;
+
+            var pivot = (IComparable<T>)b!;
+            int left;
+            if (values.Length >= 256)
+                left = PartitionComparableIndexed(ref data, last - 2, pivot);
+            else
+            {
+                left = 0;
+                int right = last - 1;
+                while (true)
+                {
+                    do { left++; } while (left < last - 1 &&
+                        pivot.CompareTo(Unsafe.Add(ref data, left)) > 0);
+                    do { right--; } while (right > 0 &&
+                        pivot.CompareTo(Unsafe.Add(ref data, right)) < 0);
+                    if (left >= right) break;
+                    ref T l = ref Unsafe.Add(ref data, left);
+                    ref T r = ref Unsafe.Add(ref data, right);
+                    (l, r) = (r, l);
+                }
+            }
+
+            Unsafe.Add(ref data, last - 1) = Unsafe.Add(ref data, left);
+            Unsafe.Add(ref data, left) = b;
+            Span<T> lower = values[..left], upper = values[(left + 1)..];
+            if (lower.Length < upper.Length)
+            {
+                SortComparableParallelLegacy(lower, depth);
+                values = upper;
+            }
+            else
+            {
+                SortComparableParallelLegacy(upper, depth);
+                values = lower;
+            }
+        }
+
+        ref T input = ref MemoryMarshal.GetReference(values);
+        for (int i = 1; i < values.Length; i++)
+        {
+            T key = Unsafe.Add(ref input, i);
+            var comparable = (IComparable<T>)key!;
+            if (comparable.CompareTo(Unsafe.Add(ref input, i - 1)) >= 0)
+                continue;
+            int j = i;
+            do
+            {
+                Unsafe.Add(ref input, j) = Unsafe.Add(ref input, j - 1);
+                j--;
+            } while (j > 0 && comparable.CompareTo(Unsafe.Add(ref input, j - 1)) < 0);
+            Unsafe.Add(ref input, j) = key;
+        }
     }
 
     private static int PartitionComparableIndexed<T>(ref T data, int right, IComparable<T> pivot)

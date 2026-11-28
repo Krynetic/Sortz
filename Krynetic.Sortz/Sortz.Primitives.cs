@@ -467,6 +467,8 @@ public static partial class Sortz
             if (TryOrderedNumeric(values[first..])) return;
         }
         else if (TryOrderedNumeric(values)) return;
+        if (values.Length is >= 4096 and <= 32768 && Vector512.IsHardwareAccelerated &&
+            TryRepairSingleEndpoints(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionSort(values, Comparer<float>.Default); return; }
         var bits = MemoryMarshal.Cast<float, uint>(values);

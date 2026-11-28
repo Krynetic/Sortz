@@ -517,4 +517,39 @@ public sealed class CompetitivePathTests
             Assert.Equal((byte)19, actual[^1]);
         }
     }
+
+    [Theory]
+    [InlineData(4095)]
+    [InlineData(4096)]
+    [InlineData(4097)]
+    [InlineData(10000)]
+    [InlineData(32768)]
+    public void SingleEndpointRepairPreservesEveryBitPattern(int count)
+    {
+        var random = new Random(count);
+        float[] actual = new float[count];
+        for (int trial = 0; trial < 5; trial++)
+        {
+            for (int i = 0; i < count; i++)
+                actual[i] = BitConverter.Int32BitsToSingle((int)random.NextInt64(int.MinValue, (long)int.MaxValue + 1));
+            actual[0] = BitConverter.Int32BitsToSingle(unchecked((int)0xFFC00001));
+            actual[1] = BitConverter.Int32BitsToSingle(0x7FC00001);
+            actual[2] = 0f;
+            actual[3] = -0f;
+            if (trial != 0)
+            {
+                Array.Sort(actual);
+                for (int i = 0; i < count / (trial == 4 ? 8 : 31); i++)
+                {
+                    int a = random.Next(count), b = random.Next(count);
+                    (actual[a], actual[b]) = (actual[b], actual[a]);
+                }
+            }
+            var expectedBits = actual.Select(BitConverter.SingleToInt32Bits).Order().ToArray();
+            Sortz.Sort(actual.AsSpan());
+            for (int i = 1; i < count; i++)
+                Assert.True(actual[i - 1].CompareTo(actual[i]) <= 0);
+            Assert.Equal(expectedBits, actual.Select(BitConverter.SingleToInt32Bits).Order().ToArray());
+        }
+    }
 }

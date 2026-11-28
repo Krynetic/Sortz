@@ -140,16 +140,7 @@ public static partial class Sortz
         var nonNull = values[first..];
         if (nonNull.Length < 2) return;
         if (nonNull.Length >= 128 && TryRepairComparableReference(nonNull)) return;
-        SortComparableReference(nonNull, 2 * (System.Numerics.BitOperations.Log2((uint)nonNull.Length) + 1),
-            indexedPartition: true);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int CompareParallelReference<T>(T a, T b)
-    {
-        if (a is null) return b is null ? 0 : -1;
-        if (b is null) return 1;
-        return ComparableReference(a).CompareTo(b);
+        SortComparableParallelLegacy(nonNull, 2 * (System.Numerics.BitOperations.Log2((uint)nonNull.Length) + 1));
     }
 
     // Find a diagonal in the merge matrix. Equal values are consumed from the
@@ -164,7 +155,7 @@ public static partial class Sortz
             int left = lo + ((hi - lo) >> 1);
             int right = rank - left;
             if (right > 0 && left < leftLength &&
-                CompareParallelReference(Unsafe.Add(ref data, middle + right - 1),
+                comparer.Compare(Unsafe.Add(ref data, middle + right - 1),
                     Unsafe.Add(ref data, start + left)) >= 0)
                 lo = left + 1;
             else
@@ -179,7 +170,7 @@ public static partial class Sortz
         ref T input = ref MemoryMarshal.GetArrayDataReference(source);
         ref T output = ref MemoryMarshal.GetArrayDataReference(target);
 
-        if (CompareParallelReference(Unsafe.Add(ref input, middle - 1),
+        if (comparer.Compare(Unsafe.Add(ref input, middle - 1),
             Unsafe.Add(ref input, middle)) <= 0)
         {
             source.AsSpan(outputStart, outputEnd - outputStart)
@@ -195,7 +186,7 @@ public static partial class Sortz
         {
             ref T a = ref Unsafe.Add(ref input, left);
             ref T b = ref Unsafe.Add(ref input, right);
-            if (CompareParallelReference(a, b) <= 0)
+            if (comparer.Compare(a, b) <= 0)
             {
                 Unsafe.Add(ref output, write++) = a;
                 left++;
