@@ -42,8 +42,8 @@ public static partial class Sortz
         for (; i < length; i++)
         {
             long bits = BitConverter.DoubleToInt64Bits(Unsafe.Add(ref input, i));
-            int high = (int)((bits ^ ((bits >> 63) & long.MaxValue)) >> 32);
-            Unsafe.Add(ref key, i) = (high & prefixMask) | i;
+            int projectedHigh = (int)((bits ^ ((bits >> 63) & long.MaxValue)) >> 32);
+            Unsafe.Add(ref key, i) = (projectedHigh & prefixMask) | i;
         }
 
         ulong low = 0, high = 0;
