@@ -297,7 +297,7 @@ public static partial class Sortz
 
     // All values are non-null, and the caller has established IComparable<T>.
     // Bind the pivot/key interface once, then reuse it for the entire scan.
-    private static void SortComparableReference<T>(Span<T> values, int depth)
+    private static void SortComparableReference<T>(Span<T> values, int depth, bool indexedPartition = false)
     {
         while (values.Length > 16)
         {
@@ -321,7 +321,9 @@ public static partial class Sortz
             var pivot = ComparableReference(b);
             int left;
             if (values.Length >= 256)
-                left = PartitionComparableBlocks(ref data, last - 2, pivot);
+                left = indexedPartition
+                    ? PartitionComparableIndexed(ref data, last - 2, pivot)
+                    : PartitionComparableBlocks(ref data, last - 2, pivot);
             else
             {
                 left = 0;
@@ -344,12 +346,12 @@ public static partial class Sortz
             Span<T> lower = values[..left], upper = values[(left + 1)..];
             if (lower.Length < upper.Length)
             {
-                SortComparableReference(lower, depth);
+                SortComparableReference(lower, depth, indexedPartition);
                 values = upper;
             }
             else
             {
-                SortComparableReference(upper, depth);
+                SortComparableReference(upper, depth, indexedPartition);
                 values = lower;
             }
         }
@@ -404,6 +406,64 @@ public static partial class Sortz
 
             if (leftMask == 0) left += Block;
             if (rightMask == 0) right -= Block;
+        }
+
+        // Any partially consumed block remains inside this scalar tail.
+        while (left <= right)
+        {
+            while (left <= right && pivot.CompareTo(Unsafe.Add(ref data, left)) > 0)
+                left++;
+            while (left <= right && pivot.CompareTo(Unsafe.Add(ref data, right)) < 0)
+                right--;
+            if (left > right) break;
+            ref T a = ref Unsafe.Add(ref data, left++);
+            ref T b = ref Unsafe.Add(ref data, right--);
+            (a, b) = (b, a);
+        }
+        return left;
+    }
+
+    private static int PartitionComparableIndexed<T>(ref T data, int right, IComparable<T> pivot)
+    {
+        const int Block = 32;
+        Span<int> indices = stackalloc int[Block * 2];
+        ref int leftIndices = ref MemoryMarshal.GetReference(indices);
+        ref int rightIndices = ref Unsafe.Add(ref leftIndices, Block);
+        int left = 1, lc = 0, rc = 0, li = 0, ri = 0;
+
+        while (right - left + 1 >= Block * 2)
+        {
+            if (lc == 0)
+            {
+                li = 0;
+                for (int i = 0; i < Block; i++)
+                {
+                    Unsafe.Add(ref leftIndices, lc) = i;
+                    lc += pivot.CompareTo(Unsafe.Add(ref data, left + i)) <= 0 ? 1 : 0;
+                }
+            }
+
+            if (rc == 0)
+            {
+                ri = 0;
+                for (int i = 0; i < Block; i++)
+                {
+                    Unsafe.Add(ref rightIndices, rc) = i;
+                    rc += pivot.CompareTo(Unsafe.Add(ref data, right - i)) >= 0 ? 1 : 0;
+                }
+            }
+
+            int swaps = Math.Min(lc, rc);
+            for (int i = 0; i < swaps; i++)
+            {
+                ref T a = ref Unsafe.Add(ref data, left + Unsafe.Add(ref leftIndices, li + i));
+                ref T b = ref Unsafe.Add(ref data, right - Unsafe.Add(ref rightIndices, ri + i));
+                (a, b) = (b, a);
+            }
+
+            lc -= swaps; rc -= swaps; li += swaps; ri += swaps;
+            if (lc == 0) left += Block;
+            if (rc == 0) right -= Block;
         }
 
         // Any partially consumed block remains inside this scalar tail.
@@ -1591,11 +1651,17 @@ public static partial class Sortz
 
         // Compact SIMD keys halve the lane width on small disordered doubles.
         // Exact collision repair retains every original bit pattern.
-        if (Vector512.IsHardwareAccelerated && numbers.Length is >= 64 and <= 1024)
+        if (Vector512.IsHardwareAccelerated && numbers.Length is >= 64 and <= 256)
         {
             SortSmallDoubleProjected(numbers);
             return;
         }
+
+        // Try the existing range-bucket path rather than widening the
+        // small projected sorting network to medium-sized arrays.
+        if (Vector512.IsHardwareAccelerated && numbers.Length is >= 512 and <= 1024 &&
+            TrySortProjected(numbers))
+            return;
 
         if (numbers.Length is >= 512 and <= 16384 &&
             (!Vector512.IsHardwareAccelerated || numbers.Length > 1024) &&

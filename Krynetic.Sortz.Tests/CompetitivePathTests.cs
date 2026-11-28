@@ -462,7 +462,11 @@ public sealed class CompetitivePathTests
     }
 
     [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(127)]
     [InlineData(128)]
+    [InlineData(129)]
     [InlineData(1024)]
     public void SparseDecimalsPreserveOriginalEncodings(int length)
     {

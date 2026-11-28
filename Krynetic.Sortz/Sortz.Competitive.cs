@@ -10,7 +10,7 @@ namespace Krynetic.Sortz;
 
 public static partial class Sortz
 {
-    // Called only for a non-NaN span of 64..1024 elements with Vector512 support.
+    // Called only for a non-NaN span of 64..256 elements with Vector512 support.
     // IEEE sign folding gives a monotone signed integer key. Retain the high
     // bits, use the low bits for the source index and compare full doubles
     // only inside equal-prefix groups. Never convert the actual double values.
@@ -221,6 +221,50 @@ public static partial class Sortz
             Unsafe.Add(ref data, 64 + BitOperations.TrailingZeroCount(bits)) = candidates[n++];
         return !Vector512.GreaterThanAny(Vector512.LoadUnsafe(ref data), Vector512.LoadUnsafe(ref data, 1)) &&
             !Vector512.GreaterThanAny(Vector512.LoadUnsafe(ref data, 63), Vector512.LoadUnsafe(ref data, 64));
+    }
+
+    // Exact sparse repair for decimal: unlike compaction, do not move the
+    // ordered majority or rent storage. Reject random inputs early and
+    // validate all boundaries of the candidate permutation before writing.
+    private static bool TryRepairSmallDecimal(Span<decimal> values)
+    {
+        ref decimal data = ref MemoryMarshal.GetReference(values);
+        int length = values.Length;
+        Span<int> positions = stackalloc int[32];
+        Span<decimal> candidates = stackalloc decimal[32];
+        int count = 0, last = -1, inversions = 0;
+        for (int i = 1; i < length; i++)
+        {
+            if (decimal.Compare(Unsafe.Add(ref data, i - 1), Unsafe.Add(ref data, i)) <= 0)
+                continue;
+            if (++inversions > 16 || (i <= 16 && inversions > 4)) return false;
+            if (last != i - 1)
+            {
+                if (count == 32) return false;
+                positions[count] = i - 1;
+                candidates[count++] = Unsafe.Add(ref data, i - 1);
+            }
+            if (count == 32) return false;
+            positions[count] = i;
+            candidates[count++] = Unsafe.Add(ref data, i);
+            last = i;
+        }
+        if (count == 0) return true;
+        candidates[..count].Sort();
+        for (int i = 0; i < count; i++)
+        {
+            int position = positions[i];
+            decimal value = candidates[i];
+            if (position != 0 && (i == 0 || positions[i - 1] != position - 1) &&
+                decimal.Compare(Unsafe.Add(ref data, position - 1), value) > 0)
+                return false;
+            if (position + 1 != length && (i + 1 == count || positions[i + 1] != position + 1) &&
+                decimal.Compare(value, Unsafe.Add(ref data, position + 1)) > 0)
+                return false;
+        }
+        for (int i = 0; i < count; i++)
+            Unsafe.Add(ref data, positions[i]) = candidates[i];
+        return true;
     }
 
     // Direct repair for supported 32/64-bit integer lanes. On failure the

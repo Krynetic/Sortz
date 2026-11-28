@@ -35,84 +35,13 @@ public static partial class Sortz
                    values.Length / (workers * 2) >= 1024)
                 workers *= 2;
 
-            if (values.Length > 32768 || !TrySortParallelPartitions(values, comparer, Math.Min(workers, 4)))
-                SortParallelRuns(values, comparer, workers);
+            SortParallelRuns(values, comparer, workers);
             return true;
         }
         finally
         {
             Volatile.Write(ref parallelSortActive, 0);
         }
-    }
-
-    // Partition a scratch copy into disjoint ordered ranges before dispatching.
-    // This removes merge passes and a second pooled array for medium inputs.
-    // Reject severely imbalanced partitions without touching the caller span.
-    private static bool TrySortParallelPartitions<T>(Span<T> values, IComparer<T> comparer, int workers)
-    {
-        int length = values.Length;
-        var pool = ArrayPool<T>.Shared;
-        T[] scratch = pool.Rent(length);
-        try
-        {
-            values.CopyTo(scratch.AsSpan(0, length));
-            int first = PartitionParallelRange(scratch, 0, length, comparer);
-            if (first < length / 8 || first > length - length / 8)
-                return false;
-            if (workers == 2)
-            {
-                Parallel.Invoke(SortParallelOptions,
-                    () => Sort(scratch.AsSpan(0, first), comparer),
-                    () => Sort(scratch.AsSpan(first, length - first), comparer));
-            }
-            else
-            {
-                int left = PartitionParallelRange(scratch, 0, first, comparer);
-                int right = PartitionParallelRange(scratch, first, length, comparer);
-                if (left < first / 8 || left > first - first / 8 ||
-                    right - first < (length - first) / 8 ||
-                    length - right < (length - first) / 8)
-                    return false;
-                Parallel.Invoke(SortParallelOptions,
-                    () => Sort(scratch.AsSpan(0, left), comparer),
-                    () => Sort(scratch.AsSpan(left, first - left), comparer),
-                    () => Sort(scratch.AsSpan(first, right - first), comparer),
-                    () => Sort(scratch.AsSpan(right, length - right), comparer));
-            }
-            scratch.AsSpan(0, length).CopyTo(values);
-            return true;
-        }
-        finally
-        {
-            if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-                scratch.AsSpan(0, length).Clear();
-            pool.Return(scratch);
-        }
-    }
-
-    private static int PartitionParallelRange<T>(T[] array, int start, int end, IComparer<T> comparer)
-    {
-        ref T data = ref MemoryMarshal.GetArrayDataReference(array);
-        T a = Unsafe.Add(ref data, start);
-        T b = Unsafe.Add(ref data, start + ((end - start) >> 1));
-        T c = Unsafe.Add(ref data, end - 1);
-        if (comparer.Compare(a, b) > 0) (a, b) = (b, a);
-        if (comparer.Compare(b, c) > 0) (b, c) = (c, b);
-        if (comparer.Compare(a, b) > 0) b = a;
-        T pivot = b;
-        int left = start, right = end - 1;
-        while (left <= right)
-        {
-            while (left <= right && comparer.Compare(Unsafe.Add(ref data, left), pivot) < 0)
-                left++;
-            while (left <= right && comparer.Compare(Unsafe.Add(ref data, right), pivot) > 0)
-                right--;
-            if (left > right) break;
-            ref T l = ref Unsafe.Add(ref data, left++);
-            ref T r = ref Unsafe.Add(ref data, right--);
-            (l, r) = (r, l);
-        }
-        return left;
     }
 
     private static bool HasParallelDisorder<T>(ReadOnlySpan<T> values, IComparer<T> comparer)
@@ -156,7 +85,7 @@ public static partial class Sortz
             {
                 int start = ParallelBoundary(length, worker, workers);
                 int end = ParallelBoundary(length, worker + 1, workers);
-                Sort(first.AsSpan(start, end - start), comparer);
+                SortComparableParallelChunk(first.AsSpan(start, end - start), comparer);
             });
 
             T[] source = first, target = second;
@@ -192,6 +121,37 @@ public static partial class Sortz
         }
     }
 
+    // Parallel sorting is only dispatched for non-string reference types
+    // implementing IComparable<T> with their default comparer.
+    private static void SortComparableParallelChunk<T>(Span<T> values, IComparer<T> comparer)
+    {
+        if (TryOrdered(values, comparer)) return;
+        int first = 0;
+        ref T data = ref MemoryMarshal.GetReference(values);
+        for (int i = 0; i < values.Length; i++)
+        {
+            ref T item = ref Unsafe.Add(ref data, i);
+            if (item is null)
+            {
+                ref T target = ref Unsafe.Add(ref data, first++);
+                (target, item) = (item, target);
+            }
+        }
+        var nonNull = values[first..];
+        if (nonNull.Length < 2) return;
+        if (nonNull.Length >= 128 && TryRepairComparableReference(nonNull)) return;
+        SortComparableReference(nonNull, 2 * (System.Numerics.BitOperations.Log2((uint)nonNull.Length) + 1),
+            indexedPartition: true);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CompareParallelReference<T>(T a, T b)
+    {
+        if (a is null) return b is null ? 0 : -1;
+        if (b is null) return 1;
+        return ComparableReference(a).CompareTo(b);
+    }
+
     // Find a diagonal in the merge matrix. Equal values are consumed from the
     // left run first; this gives adjacent workers disjoint input ranges.
     private static int MergeParallelRank<T>(ref T data, int start, int middle, int end,
@@ -204,7 +164,7 @@ public static partial class Sortz
             int left = lo + ((hi - lo) >> 1);
             int right = rank - left;
             if (right > 0 && left < leftLength &&
-                comparer.Compare(Unsafe.Add(ref data, middle + right - 1),
+                CompareParallelReference(Unsafe.Add(ref data, middle + right - 1),
                     Unsafe.Add(ref data, start + left)) >= 0)
                 lo = left + 1;
             else
@@ -219,7 +179,7 @@ public static partial class Sortz
         ref T input = ref MemoryMarshal.GetArrayDataReference(source);
         ref T output = ref MemoryMarshal.GetArrayDataReference(target);
 
-        if (comparer.Compare(Unsafe.Add(ref input, middle - 1),
+        if (CompareParallelReference(Unsafe.Add(ref input, middle - 1),
             Unsafe.Add(ref input, middle)) <= 0)
         {
             source.AsSpan(outputStart, outputEnd - outputStart)
@@ -235,7 +195,7 @@ public static partial class Sortz
         {
             ref T a = ref Unsafe.Add(ref input, left);
             ref T b = ref Unsafe.Add(ref input, right);
-            if (comparer.Compare(a, b) <= 0)
+            if (CompareParallelReference(a, b) <= 0)
             {
                 Unsafe.Add(ref output, write++) = a;
                 left++;
