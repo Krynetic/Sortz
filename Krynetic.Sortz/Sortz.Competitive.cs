@@ -44,7 +44,8 @@ public static partial class Sortz
             Unsafe.Add(ref key, i) = (high & prefixMask) | i;
         }
 
-        SimdSort.SortInt32(keys);
+        if (length > 128 || !TryRepairSmallProjected(keys))
+            SimdSort.SortInt32(keys);
 
         // Gather before touching the input. The original doubles remain intact,
         // including both zero signs, subnormals and infinity representations.
@@ -82,6 +83,78 @@ public static partial class Sortz
         }
 
         ordered.CopyTo(values);
+    }
+
+    // Sort only endpoints of adjacent inversions, then verify the entire span.
+    // If displaced keys were not all captured, the caller sorts the still-valid
+    // permutation using its original full SIMD network.
+    // The mask is bounded to 128 positions; no value is dropped or fabricated.
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static bool TryRepairSmallProjected(Span<int> keys)
+    {
+        int length = keys.Length;
+        ref int data = ref MemoryMarshal.GetReference(keys);
+        uint first = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+            Vector512.LoadUnsafe(ref data), Vector512.LoadUnsafe(ref data, 1)));
+        if (BitOperations.PopCount(first) > 4)
+            return false;
+
+        UInt128 inversions = (UInt128)first << 1;
+        int i = 17;
+        for (; i <= length - 16; i += 16)
+        {
+            uint mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+                Vector512.LoadUnsafe(ref data, (nuint)(i - 1)),
+                Vector512.LoadUnsafe(ref data, (nuint)i)));
+            inversions |= (UInt128)mask << i;
+        }
+        // Overlap the last vector to cover all remaining adjacent pairs.
+        if (i < length)
+        {
+            int tail = length - 16;
+            uint mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+                Vector512.LoadUnsafe(ref data, (nuint)(tail - 1)),
+                Vector512.LoadUnsafe(ref data, (nuint)tail)));
+            inversions |= (UInt128)mask << tail;
+        }
+
+        if (inversions == 0) return true;
+        UInt128 positions = inversions | (inversions >> 1);
+        ulong low = (ulong)positions, high = (ulong)(positions >> 64);
+        int count = BitOperations.PopCount(low) + BitOperations.PopCount(high);
+        if (count > 32) return false;
+
+        Span<int> candidates = stackalloc int[count];
+        ref int buffer = ref MemoryMarshal.GetReference(candidates);
+        int n = 0;
+        for (ulong bits = low; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref buffer, n++) = Unsafe.Add(ref data, BitOperations.TrailingZeroCount(bits));
+        for (ulong bits = high; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref buffer, n++) = Unsafe.Add(ref data, 64 + BitOperations.TrailingZeroCount(bits));
+
+        if (count >= 8)
+            SimdSort.SortInt32(candidates);
+        else
+            candidates.Sort();
+
+        n = 0;
+        for (ulong bits = low; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref data, BitOperations.TrailingZeroCount(bits)) = Unsafe.Add(ref buffer, n++);
+        for (ulong bits = high; bits != 0; bits &= bits - 1)
+            Unsafe.Add(ref data, 64 + BitOperations.TrailingZeroCount(bits)) = Unsafe.Add(ref buffer, n++);
+
+        // Only accept a fully ordered result. Unlike heuristic sampling,
+        // this check covers every adjacent pair, including the final lane.
+        for (i = 1; i <= length - 16; i += 16)
+            if (Vector512.GreaterThanAny(
+                Vector512.LoadUnsafe(ref data, (nuint)(i - 1)),
+                Vector512.LoadUnsafe(ref data, (nuint)i)))
+                return false;
+        if (i < length)
+            return !Vector512.GreaterThanAny(
+                Vector512.LoadUnsafe(ref data, (nuint)(length - 17)),
+                Vector512.LoadUnsafe(ref data, (nuint)(length - 16)));
+        return true;
     }
 
     // Only read four UTF-16 units after the caller has checked Length >= 4.

@@ -1254,16 +1254,27 @@ public static partial class Sortz
             keys[i] = (int)((prefix << indexBits) | (uint)i);
         }
 
-        if (count <= 256) SortInt32(keys);
+        if (count <= 128 && Vector512.IsHardwareAccelerated)
+        {
+            if (!TryRepairSmallProjected(keys))
+                SimdSort.SortInt32(keys);
+        }
+        else if (count <= 256) SortInt32(keys);
         else SortPrefix32(keys, indexBits, units * width);
 
         if (count <= 128)
         {
+            // Gather into the GC-tracked inline buffer, then bulk-copy the
+            // references. Avoid a per-element write to the destination array.
             SmallReferenceBuffer buffer = default;
-            Span<string?> original = buffer;
-            values.CopyTo(original);
+            Span<string?> ordered = buffer;
+            ref string? source = ref MemoryMarshal.GetReference(values);
+            ref string? destination = ref MemoryMarshal.GetReference(ordered);
+            ref int packedKeys = ref MemoryMarshal.GetReference(keys);
             for (int i = 0; i < count; i++)
-                values[i] = original[(int)((uint)keys[i] & indexMask)];
+                Unsafe.Add(ref destination, i) = Unsafe.Add(ref source,
+                    (int)((uint)Unsafe.Add(ref packedKeys, i) & indexMask));
+            ordered[..count].CopyTo(values);
         }
         else
         {

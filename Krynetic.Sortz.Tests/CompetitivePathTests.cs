@@ -107,6 +107,45 @@ public sealed class CompetitivePathTests
 
     [Theory]
     [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(79)]
+    [InlineData(80)]
+    [InlineData(95)]
+    [InlineData(127)]
+    [InlineData(128)]
+    public void SparseProjectedRepairHandlesAllMaskBoundaries(int length)
+    {
+        var random = new Random(length * 19);
+        for (int trial = 0; trial < 80; trial++)
+        {
+            double[] expected = Enumerable.Range(0, length).Select(i => (double)(i - length / 2)).ToArray();
+            double[] doubles = (double[])expected.Clone();
+            string[] strings = Enumerable.Range(0, length).Select(i => string.Create(8, i, static (s, n) =>
+            {
+                s.Fill('a');
+                for (int j = 3; j >= 0; j--) { s[j] = (char)('a' + n % 26); n /= 26; }
+            })).ToArray();
+            string[] expectedStrings = (string[])strings.Clone();
+            for (int swap = 0; swap < trial % 18 + 1; swap++)
+            {
+                int a = random.Next(length), b = random.Next(length);
+                (doubles[a], doubles[b]) = (doubles[b], doubles[a]);
+                (strings[a], strings[b]) = (strings[b], strings[a]);
+            }
+            if (trial % 4 == 0)
+            {
+                (doubles[0], doubles[^1]) = (doubles[^1], doubles[0]);
+                (strings[0], strings[^1]) = (strings[^1], strings[0]);
+            }
+            Sortz.Sort(doubles.AsSpan());
+            Sortz.Sort(strings.AsSpan(), StringComparer.Ordinal);
+            Assert.Equal(expected, doubles);
+            Assert.Equal(expectedStrings, strings);
+        }
+    }
+
+    [Theory]
+    [InlineData(64)]
     [InlineData(128)]
     [InlineData(256)]
     public void DoubleCustomComparerStillBypassesProjection(int length)
