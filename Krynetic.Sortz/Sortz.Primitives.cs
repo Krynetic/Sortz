@@ -629,19 +629,6 @@ public static partial class Sortz
     private static bool TryOrderedInteger<T>(Span<T> values) where T : unmanaged, IBinaryInteger<T>
     {
         if (values.Length < 2) return true;
-        // Keep the batched order check off all shared float/projected-key
-        // paths and only use it on large descending 64-bit inputs.
-        if ((typeof(T) == typeof(ulong) || typeof(T) == typeof(long)) &&
-            values.Length >= 4096 && Vector512.IsHardwareAccelerated &&
-            values[0] > values[^1])
-        {
-            for (int i = 1; i < 5; i++)
-                if (values[i - 1] < values[i]) return false;
-            if (!CheckOrdered64(ref MemoryMarshal.GetReference(values), values.Length, 5, true))
-                return false;
-            values.Reverse();
-            return true;
-        }
         return TryOrderedNumeric(values);
     }
 
