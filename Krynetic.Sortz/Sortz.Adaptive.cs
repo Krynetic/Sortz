@@ -130,7 +130,7 @@ public static partial class Sortz
             // A four-code-unit prefix is sufficient to determine the exact
             // ordinal direction whenever it differs. Cache the preceding
             // prefix; equal prefixes and short/null strings use full comparison.
-            if (length >= 64 && BitConverter.IsLittleEndian &&
+            if (length >= 256 && BitConverter.IsLittleEndian &&
                 previous is not null && previous.Length >= 4)
             {
                 ulong prior = OrdinalPrefix4(previous);

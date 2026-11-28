@@ -1217,33 +1217,14 @@ public static partial class Sortz
         if (width < 4)
             return false;
 
-        int min;
-        if (Sse41.IsSupported)
+        int min = char.MaxValue;
+        for (int i = 0; i < Math.Min(count, 8); i++)
         {
-            // Reduce the sample four UTF-16 units at a time; the same full
-            // alphabet validation below still governs whether packing is valid.
-            var minimum = Vector128.Create(ushort.MaxValue);
-            for (int i = 0; i < 8; i += 2)
-            {
-                string? a = values[i], b = values[i + 1];
-                if (a is null || a.Length < units || b is null || b.Length < units)
-                    return false;
-                minimum = Vector128.Min(minimum,
-                    Vector128.Create(ReadOrdinal4(a), ReadOrdinal4(b)).AsUInt16());
-            }
-            min = Sse41.MinHorizontal(minimum).GetElement(0);
-        }
-        else
-        {
-            min = char.MaxValue;
-            for (int i = 0; i < 8; i++)
-            {
-                string? value = values[i];
-                if (value is null || value.Length < units)
-                    return false;
-                for (int j = 0; j < units; j++)
-                    min = Math.Min(min, value[j]);
-            }
+            string? value = values[i];
+            if (value is null || value.Length < 4)
+                return false;
+            for (int j = 0; j < units; j++)
+                min = Math.Min(min, value[j]);
         }
 
         uint symbolMask = (1u << width) - 1;
