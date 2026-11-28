@@ -483,4 +483,34 @@ public sealed class CompetitivePathTests
         Assert.Equal(expected, actual);
         Assert.Equal(encodings, actual.Select(x => string.Join(",", decimal.GetBits(x))).OrderBy(x => x).ToArray());
     }
+
+    [Fact]
+    public void ByteEndpointRepairPreservesAllValuesAndSliceBoundaries()
+    {
+        var random = new Random(2811);
+        for (int trial = 0; trial < 256; trial++)
+        {
+            byte[] actual = new byte[130];
+            random.NextBytes(actual);
+            actual[0] = 241;
+            actual[^1] = 19;
+            Span<byte> slice = actual.AsSpan(1, 128);
+            if (trial % 3 != 0)
+            {
+                slice.Sort();
+                (slice[63], slice[64]) = (slice[64], slice[63]);
+                for (int j = 0; j < trial % 24; j++)
+                {
+                    int a = random.Next(128), b = random.Next(128);
+                    (slice[a], slice[b]) = (slice[b], slice[a]);
+                }
+            }
+            byte[] expected = slice.ToArray();
+            Array.Sort(expected);
+            Sortz.Sort(slice);
+            Assert.Equal(expected, slice.ToArray());
+            Assert.Equal((byte)241, actual[0]);
+            Assert.Equal((byte)19, actual[^1]);
+        }
+    }
 }

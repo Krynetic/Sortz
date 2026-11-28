@@ -80,7 +80,9 @@ public static partial class Sortz
 
     private static void SortByte(Span<byte> values)
     {
-        if (!TryOrderedNumeric(values)) SortByteCore(values, 0);
+        if (TryOrderedNumeric(values)) return;
+        if (values.Length == 128 && Avx512BW.IsSupported && TryRepairByte128(values)) return;
+        SortByteCore(values, 0);
     }
     private static void SortSByte(Span<sbyte> values)
     {
@@ -959,12 +961,21 @@ public static partial class Sortz
                 (rented = ArrayPool<T>.Shared.Rent(length)).AsSpan(0, length);
             try
             {
-                // Gather from the untouched source into contiguous scratch
-                // stores, then perform one bulk copy to the original span.
+                // Keep the original measured projection gather for medium
+                // and small keys, where the source fits in L1.
                 ref T copy = ref MemoryMarshal.GetReference(original);
-                for (int i = 0; i < length; i++)
-                    Unsafe.Add(ref copy, i) = Unsafe.Add(ref input, (int)((uint)Unsafe.Add(ref keyData, i) & indexMask));
-                original.CopyTo(values);
+                if (length < 4096)
+                {
+                    values.CopyTo(original);
+                    for (int i = 0; i < length; i++)
+                        Unsafe.Add(ref input, i) = Unsafe.Add(ref copy, (int)((uint)Unsafe.Add(ref keyData, i) & indexMask));
+                }
+                else
+                {
+                    for (int i = 0; i < length; i++)
+                        Unsafe.Add(ref copy, i) = Unsafe.Add(ref input, (int)((uint)Unsafe.Add(ref keyData, i) & indexMask));
+                    original.CopyTo(values);
+                }
 
                 // Most projected keys are distinct. Scan adjacent keys once,
                 // entering collision repair only when their prefixes match.

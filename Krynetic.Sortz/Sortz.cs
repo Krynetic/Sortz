@@ -1591,7 +1591,7 @@ public static partial class Sortz
 
         // Compact SIMD keys halve the lane width on small disordered doubles.
         // Exact collision repair retains every original bit pattern.
-        if (Vector512.IsHardwareAccelerated && numbers.Length is >= 64 and <= 256)
+        if (Vector512.IsHardwareAccelerated && numbers.Length is >= 64 and <= 1024)
         {
             SortSmallDoubleProjected(numbers);
             return;
