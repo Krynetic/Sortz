@@ -233,14 +233,6 @@ public static partial class Sortz
             }
         }
 
-        // For sparse medium-sized integer inputs, avoid compacting the full
-        // monotonic subsequence. Only commit an already verified repair.
-        if (length is >= 256 and <= 1024 && Vector512.IsHardwareAccelerated &&
-            (typeof(T) == typeof(int) || typeof(T) == typeof(uint) ||
-             typeof(T) == typeof(long) || typeof(T) == typeof(ulong)) &&
-            TryRepairMediumInteger(values))
-            return true;
-
         int capacity = length >> 3;
         T[]? rented = null;
         Span<T> rejected = capacity <= 512 ? stackalloc T[capacity] :
