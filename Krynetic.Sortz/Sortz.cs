@@ -62,8 +62,7 @@ public static partial class Sortz
         {
             var strings = MemoryMarshal.CreateSpan(
                 ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(values)), values.Length);
-            if (!TryOrderedOrdinal(strings) &&
-                !TryRepairEndpoints(strings, new OrdinalRepairComparer()))
+            if (!TryOrderedOrdinal(strings))
                 SortOrdinalPacked(strings);
             return;
         }
@@ -74,8 +73,7 @@ public static partial class Sortz
         {
             var strings = MemoryMarshal.CreateSpan(
                 ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(values)), values.Length);
-            if (TryOrderedCultureStrings(strings) ||
-                TryRepairEndpoints(strings, new CultureRepairComparer(CultureInfo.CurrentCulture.CompareInfo)))
+            if (TryOrderedCultureStrings(strings))
                 return;
             SortOrdinalPacked(strings);
             // Ordinal order often matches culture-sensitive order for identifiers.
@@ -160,9 +158,6 @@ public static partial class Sortz
                 if (ComparableReference(values[i]).CompareTo(values[i - 1]) < 0 && ++disorder > 2)
                     return false;
         }
-
-        if (length >= 256 && TryRepairEndpoints(values, new ComparableRepairComparer<T>()))
-            return true;
 
         int capacity = Math.Max(8, length >> 3);
         ReferenceRepairBuffer<T> local = default;
@@ -1190,14 +1185,26 @@ public static partial class Sortz
                 keys[i] = (prefix << indexBits) | (uint)i;
             }
 
-            SortPrefix30(keys, indexBits);
+            // Repair the compact integer projection rather than comparing
+            // the original strings. Full radix remains the dense fallback.
+            bool sparse = TrySparseRepair(keys);
+            if (!sparse) SortPrefix30(keys, indexBits);
             string?[] references = ArrayPool<string?>.Shared.Rent(count);
             Span<string?> original = references.AsSpan(0, count);
             try
             {
                 values.CopyTo(original);
-                for (int i = 0; i < count; i++)
-                    values[i] = original[(int)(keys[i] & indexMask)];
+                if (sparse)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        int index = (int)(keys[i] & indexMask);
+                        if (index != i) values[i] = original[index];
+                    }
+                }
+                else
+                    for (int i = 0; i < count; i++)
+                        values[i] = original[(int)(keys[i] & indexMask)];
             }
             finally
             {
@@ -1345,7 +1352,7 @@ public static partial class Sortz
             }
         }
 
-        bool repaired = false;
+        bool repaired = false, sparse = false;
         ulong low = 0, high = 0;
         if (count <= 128 && Vector512.IsHardwareAccelerated)
         {
@@ -1354,7 +1361,11 @@ public static partial class Sortz
                 SimdSort.SortInt32(keys);
         }
         else if (count <= 256) SortInt32(keys);
-        else SortPrefix32(keys, indexBits, units * width);
+        else
+        {
+            sparse = TrySparseRepair(keys);
+            if (!sparse) SortPrefix32(keys, indexBits, units * width);
+        }
 
         if (repaired)
             ApplySparseProjectedPermutation(values, keys, indexMask, low, high);
@@ -1379,8 +1390,17 @@ public static partial class Sortz
             try
             {
                 values.CopyTo(original);
-                for (int i = 0; i < count; i++)
-                    values[i] = original[(int)((uint)keys[i] & indexMask)];
+                if (sparse)
+                {
+                    for (int i = 0; i < count; i++)
+                    {
+                        int index = (int)((uint)keys[i] & indexMask);
+                        if (index != i) values[i] = original[index];
+                    }
+                }
+                else
+                    for (int i = 0; i < count; i++)
+                        values[i] = original[(int)((uint)keys[i] & indexMask)];
             }
             finally
             {

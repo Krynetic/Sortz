@@ -59,7 +59,9 @@ public static partial class Sortz
                 string? previous = source[start - 1];
                 for (int i = start; i < end; i++)
                 {
-                    if (state.IsStopped) return;
+                    // Poll only periodically: an ordered run is the usual
+                    // case after the probes, and comparisons dominate cost.
+                    if ((i & 63) == 0 && state.IsStopped) return;
                     string? current = source[i];
                     int order = compare.Compare(previous, current, CompareOptions.None);
                     if (descending ? order < 0 : order > 0)
@@ -75,7 +77,11 @@ public static partial class Sortz
         }
         finally
         {
-            if (rented is not null) ArrayPool<string?>.Shared.Return(rented, clearArray: true);
+            if (rented is not null)
+            {
+                rented.AsSpan(0, length).Clear();
+                ArrayPool<string?>.Shared.Return(rented);
+            }
             Volatile.Write(ref parallelSortActive, 0);
         }
     }

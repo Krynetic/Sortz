@@ -915,7 +915,11 @@ public static partial class Sortz
             ulong sparseLow = 0, sparseHigh = 0;
             bool repaired = length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
                 TryRepairSmallProjected(keys, out sparseLow, out sparseHigh);
-            if (!repaired) SortProjectedInt32(keys, indexBits);
+            // Decimal comparisons are expensive; repair compact integer
+            // keys first, then resolve equal prefixes with the exact comparer.
+            if (!repaired && !(typeof(T) == typeof(decimal) && length >= 256 &&
+                TrySparseRepair(keys)))
+                SortProjectedInt32(keys, indexBits);
             int maxCollision = Math.Max(64, length / 8);
             for (int i = maxCollision; i < length; i += maxCollision)
                 if (((uint)keys[i] & ~indexMask) == ((uint)keys[i - maxCollision] & ~indexMask))
@@ -1101,7 +1105,6 @@ public static partial class Sortz
     {
         if (TryOrdered(values, Comparer<decimal>.Default)) return;
         if (values.Length is >= 64 and <= 128 && TryRepairSmallDecimal(values)) return;
-        if (values.Length >= 256 && TryRepairEndpoints(values, new DecimalComparer())) return;
         if (values.Length is >= 64 and <= 65536 && TryProjectedCompact(values, new DecimalComparer(), false)) return;
         if (values.Length >= 64 && values.Length <= 1048576 && TryProjected128(values, new DecimalComparer(), false)) return;
         // Decimal is not a CLR primitive. Keep exact comparisons and avoid
