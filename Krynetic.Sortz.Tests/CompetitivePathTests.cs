@@ -1,0 +1,397 @@
+using Xunit;
+
+namespace Krynetic.Sortz.Tests;
+
+public sealed class CompetitivePathTests
+{
+    [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(127)]
+    [InlineData(128)]
+    [InlineData(129)]
+    [InlineData(255)]
+    [InlineData(256)]
+    [InlineData(257)]
+    [InlineData(511)]
+    [InlineData(512)]
+    [InlineData(513)]
+    [InlineData(1023)]
+    [InlineData(1024)]
+    [InlineData(1025)]
+    public void DoubleProjectionPreservesOrderingAndEveryBit(int length)
+    {
+        var random = new Random(length);
+        for (int pattern = 0; pattern < 8; pattern++)
+        {
+            double[] values = new double[length + 2];
+            values[0] = 123456789;
+            values[^1] = -123456789;
+            Span<double> slice = values.AsSpan(1, length);
+            for (int i = 0; i < length; i++)
+            {
+                long raw = random.NextInt64(long.MinValue, long.MaxValue);
+                slice[i] = pattern switch
+                {
+                    0 => BitConverter.Int64BitsToDouble(raw),
+                    1 => BitConverter.Int64BitsToDouble(0x3ff0000000000000L | (raw & 0xfffff)),
+                    2 => BitConverter.Int64BitsToDouble(unchecked((long)0xbff0000000000000UL) | (raw & 0xfffff)),
+                    3 => (random.NextDouble() - .5) * 2_000_000,
+                    4 => i % 4 == 0 ? BitConverter.Int64BitsToDouble(long.MinValue) :
+                         i % 4 == 1 ? 0d : i % 4 == 2 ? double.PositiveInfinity : double.NegativeInfinity,
+                    5 => i % 5 == 0 ? BitConverter.Int64BitsToDouble(0x7ff0000000000001L + i) :
+                         (random.NextDouble() - .5) * 100,
+                    6 => BitConverter.Int64BitsToDouble((raw & long.MinValue) | (raw & 0xfffff)),
+                    _ => i % 7 == 0 ? 1d : random.NextDouble()
+                };
+            }
+
+            if (pattern == 3 || pattern == 5)
+            {
+                slice.Sort();
+                for (int i = 0; i < length; i += 31)
+                {
+                    int j = random.Next(length);
+                    (slice[i], slice[j]) = (slice[j], slice[i]);
+                }
+            }
+
+            double[] expected = slice.ToArray();
+            long[] originalBits = expected.Select(BitConverter.DoubleToInt64Bits).OrderBy(x => x).ToArray();
+            Array.Sort(expected);
+            Sortz.Sort(slice);
+            Assert.Equal(expected, slice.ToArray());
+            Assert.Equal(originalBits, slice.ToArray().Select(BitConverter.DoubleToInt64Bits).OrderBy(x => x).ToArray());
+            Assert.Equal(123456789d, values[0]);
+            Assert.Equal(-123456789d, values[^1]);
+        }
+    }
+
+    [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(128)]
+    [InlineData(129)]
+    [InlineData(1024)]
+    [InlineData(10000)]
+    public void OrdinalPrefixChecksEveryAdjacentPair(int length)
+    {
+        var random = new Random(length);
+        string?[] special = [null, "", "\0", "\0\0\0", "\0\0\0\0", "abc", "abc\0", "abc\0x",
+            "abcd", "abcdx", "abcdy", "\u00ffabc", "\u0100abc", "a\u0100bc", "a\u00ffbc",
+            "\ud800abc", "\udfffabc", "😀abc", "\uffffabc"];
+        for (int pattern = 0; pattern < 5; pattern++)
+        {
+            string?[] expected = Enumerable.Range(0, length).Select(i => pattern == 0 || pattern == 1
+                ? special[random.Next(special.Length)]
+                : pattern == 2
+                    ? new string('a', 4) + (char)random.Next(65536)
+                    : string.Create(8, random, static (s, r) =>
+                    {
+                        for (int j = 0; j < s.Length; j++) s[j] = (char)('a' + r.Next(26));
+                    })).ToArray();
+            Array.Sort(expected, StringComparer.Ordinal);
+            string?[] actual = new string?[length + 2];
+            actual[0] = "left sentinel";
+            actual[^1] = "right sentinel";
+            expected.CopyTo(actual, 1);
+            Span<string?> slice = actual.AsSpan(1, length);
+
+            // Ordered, late inversion, full-prefix collisions, alphabet
+            // compression and reverse-ordered paths.
+            if (pattern == 1 || pattern == 3)
+                (slice[length - 2], slice[length - 1]) = (slice[length - 1], slice[length - 2]);
+            if (pattern == 4) slice.Reverse();
+
+            Sortz.Sort(slice, StringComparer.Ordinal);
+            Assert.Equal(expected, slice.ToArray());
+            Assert.Equal("left sentinel", actual[0]);
+            Assert.Equal("right sentinel", actual[^1]);
+        }
+    }
+
+    [Theory]
+    [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(79)]
+    [InlineData(80)]
+    [InlineData(95)]
+    [InlineData(127)]
+    [InlineData(128)]
+    public void SparseProjectedRepairHandlesAllMaskBoundaries(int length)
+    {
+        var random = new Random(length * 19);
+        for (int trial = 0; trial < 80; trial++)
+        {
+            double[] expected = Enumerable.Range(0, length).Select(i => (double)(i - length / 2)).ToArray();
+            double[] doubles = (double[])expected.Clone();
+            string[] strings = Enumerable.Range(0, length).Select(i => string.Create(8, i, static (s, n) =>
+            {
+                s.Fill('a');
+                for (int j = 3; j >= 0; j--) { s[j] = (char)('a' + n % 26); n /= 26; }
+            })).ToArray();
+            string[] expectedStrings = (string[])strings.Clone();
+            for (int swap = 0; swap < trial % 18 + 1; swap++)
+            {
+                int a = random.Next(length), b = random.Next(length);
+                (doubles[a], doubles[b]) = (doubles[b], doubles[a]);
+                (strings[a], strings[b]) = (strings[b], strings[a]);
+            }
+            if (trial % 4 == 0)
+            {
+                (doubles[0], doubles[^1]) = (doubles[^1], doubles[0]);
+                (strings[0], strings[^1]) = (strings[^1], strings[0]);
+            }
+            Sortz.Sort(doubles.AsSpan());
+            Sortz.Sort(strings.AsSpan(), StringComparer.Ordinal);
+            Assert.Equal(expected, doubles);
+            Assert.Equal(expectedStrings, strings);
+        }
+    }
+
+    [Theory]
+    [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(127)]
+    [InlineData(128)]
+    [InlineData(255)]
+    [InlineData(512)]
+    [InlineData(1024)]
+    [InlineData(1025)]
+    public void AlignedOrdinalProjectionAndLateFallbackPreserveExactReferences(int length)
+    {
+        var random = new Random(length * 37);
+        foreach (int start in new[] { 0, 64, 96, 0x400, 0xd800, 0xffc0 })
+        {
+            foreach (bool lateFallback in new[] { false, true })
+            {
+                string[] actual = Enumerable.Range(0, length).Select(i =>
+                    string.Create(8, (start, random), static (span, state) =>
+                    {
+                        for (int j = 0; j < span.Length; j++)
+                            span[j] = (char)(state.start + state.random.Next(32));
+                    })).ToArray();
+                if (lateFallback) actual[^1] = "\uffff\0\u0100\udfff";
+                string[] expected = (string[])actual.Clone();
+                Array.Sort(expected, StringComparer.Ordinal);
+                Sortz.Sort(actual.AsSpan(), StringComparer.Ordinal);
+                Assert.Equal(expected, actual);
+                // Even identical strings are distinct reference objects.
+                foreach (string value in expected)
+                    Assert.True(actual.Any(x => ReferenceEquals(x, value)));
+            }
+        }
+    }
+
+    [Fact]
+    public void Sparse128ChecksEveryAdjacentBoundary()
+    {
+        double[] expected = Enumerable.Range(0, 128).Select(i => (double)(i - 64)).ToArray();
+        string[] expectedStrings = Enumerable.Range(0, 128)
+            .Select(i => string.Create(8, i, static (s, n) =>
+            {
+                s.Fill('a');
+                for (int j = 3; j >= 0; j--) { s[j] = (char)('a' + n % 26); n /= 26; }
+            })).ToArray();
+
+        for (int i = 0; i < 127; i++)
+        {
+            double[] doubles = (double[])expected.Clone();
+            string[] strings = (string[])expectedStrings.Clone();
+            (doubles[i], doubles[i + 1]) = (doubles[i + 1], doubles[i]);
+            (strings[i], strings[i + 1]) = (strings[i + 1], strings[i]);
+            Sortz.Sort(doubles.AsSpan());
+            Sortz.Sort(strings.AsSpan(), StringComparer.Ordinal);
+            Assert.Equal(expected, doubles);
+            Assert.Equal(expectedStrings, strings);
+        }
+    }
+
+    [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(128)]
+    [InlineData(1024)]
+    public void DescendingOrdinalChecksCollisionsAndLateInversions(int length)
+    {
+        var random = new Random(length * 53);
+        foreach (bool lateInversion in new[] { false, true })
+        {
+            string?[] values = Enumerable.Range(0, length).Select(i => (i % 17) switch
+            {
+                0 => null,
+                1 => "",
+                2 => "abcd",
+                3 => "abcd\0",
+                _ => "abcd" + (char)random.Next(65536)
+            }).ToArray();
+            Array.Sort(values, StringComparer.Ordinal);
+            string?[] expected = (string?[])values.Clone();
+            Array.Reverse(values);
+            if (lateInversion) (values[^4], values[^5]) = (values[^5], values[^4]);
+            Sortz.Sort(values.AsSpan(), StringComparer.Ordinal);
+            Assert.Equal(expected, values);
+        }
+    }
+
+    [Theory]
+    [InlineData("en-US")]
+    [InlineData("sv-SE")]
+    [InlineData("tr-TR")]
+    [InlineData("de-DE")]
+    public void CultureOrderedFastPathPreservesDefaultComparerSemantics(string culture)
+    {
+        var originalCulture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture =
+                System.Globalization.CultureInfo.GetCultureInfo(culture);
+            string?[] alphabet = [null, "", "a", "A", "å", "ä", "ö", "z", "İ", "ı", "I",
+                "i", "ß", "ss", "é", "e\u0301", "a\0", "a-", "a!", "😀", "œ"];
+            var random = new Random(733);
+            foreach (int length in new[] { 63, 64, 128, 1024, 2048 })
+            {
+                string?[] expected = Enumerable.Range(0, length)
+                    .Select(_ => alphabet[random.Next(alphabet.Length)]).ToArray();
+                Array.Sort(expected, Comparer<string?>.Default);
+                for (int pattern = 0; pattern < 3; pattern++)
+                {
+                    string?[] values = (string?[])expected.Clone();
+                    if (pattern == 1) Array.Reverse(values);
+                    if (pattern == 2)
+                        for (int i = 0; i < length; i += 31)
+                        {
+                            int j = random.Next(length);
+                            (values[i], values[j]) = (values[j], values[i]);
+                        }
+                    Sortz.Sort(values.AsSpan());
+                    for (int i = 0; i < length; i++)
+                        Assert.Equal(0, Comparer<string?>.Default.Compare(expected[i], values[i]));
+                    // Collation can consider distinct strings equal; also verify the
+                    // full ordinal multiset independently of the output order.
+                    Array.Sort(values, StringComparer.Ordinal);
+                    var ordinal = (string?[])expected.Clone();
+                    Array.Sort(ordinal, StringComparer.Ordinal);
+                    Assert.Equal(ordinal, values);
+                }
+            }
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = originalCulture; }
+    }
+
+    [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(95)]
+    [InlineData(127)]
+    [InlineData(128)]
+    [InlineData(129)]
+    public void SparsePrimitiveRepairsPreserveExactOrdering(int length)
+    {
+        var random = new Random(length * 47);
+        int[] ints = Enumerable.Range(0, length).Select(_ => random.Next(int.MinValue, int.MaxValue)).ToArray();
+        long[] longs = Enumerable.Range(0, length).Select(_ => random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
+        UInt128[] wide = Enumerable.Range(0, length)
+            .Select(_ => ((UInt128)(ulong)random.NextInt64(long.MinValue, long.MaxValue) << 64)
+                | (ulong)random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
+        CheckSparsePrimitive(ints, random);
+        CheckSparsePrimitive(ints.Select(x => unchecked((uint)x)).ToArray(), random);
+        CheckSparsePrimitive(longs, random);
+        CheckSparsePrimitive(longs.Select(x => unchecked((ulong)x)).ToArray(), random);
+        CheckSparsePrimitive(wide, random);
+        CheckSparsePrimitive(wide.Select(x => unchecked((Int128)x)).ToArray(), random);
+        CheckSparsePrimitive(ints.Select(x => (decimal)x / 1000m).ToArray(), random);
+        CheckSparsePrimitive(ints.Select(x => BitConverter.Int32BitsToSingle(x)).ToArray(), random);
+        CheckSparsePrimitive(Enumerable.Range(0, length).Select(i => (UInt128)(i % 7)).ToArray(), random);
+    }
+
+    [Theory]
+    [InlineData(255)]
+    [InlineData(256)]
+    [InlineData(257)]
+    [InlineData(511)]
+    [InlineData(512)]
+    [InlineData(1023)]
+    [InlineData(1024)]
+    [InlineData(1025)]
+    public void MediumIntegerRepairHandlesSparseDenseAndDuplicateInputs(int length)
+    {
+        var random = new Random(length * 79);
+        int[] ints = Enumerable.Range(0, length).Select(_ => random.Next()).ToArray();
+        long[] longs = Enumerable.Range(0, length).Select(_ => random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
+        CheckSparsePrimitive(ints, random);
+        CheckSparsePrimitive(ints.Select(x => unchecked((uint)(x * 3))).ToArray(), random);
+        CheckSparsePrimitive(longs, random);
+        CheckSparsePrimitive(longs.Select(x => unchecked((ulong)x)).ToArray(), random);
+        CheckSparsePrimitive(ints.Select(x => x % 13).ToArray(), random);
+    }
+
+    private static void CheckSparsePrimitive<T>(T[] expected, Random random)
+    {
+        Array.Sort(expected);
+        for (int trial = 0; trial < 32; trial++)
+        {
+            var values = (T[])expected.Clone();
+            int swaps = trial % 16 + 1;
+            for (int i = 0; i < swaps; i++)
+            {
+                int a = random.Next(values.Length), b = random.Next(values.Length);
+                (values[a], values[b]) = (values[b], values[a]);
+            }
+            if (trial % 4 == 0)
+                (values[0], values[^1]) = (values[^1], values[0]);
+            Sortz.Sort(values.AsSpan());
+            Assert.Equal(expected, values);
+        }
+    }
+
+    private sealed record ComparableItem(int Key, int Id) : IComparable<ComparableItem>
+    {
+        public int CompareTo(ComparableItem? other) => other is null ? 1 : Key.CompareTo(other.Key);
+    }
+
+    [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(128)]
+    [InlineData(255)]
+    [InlineData(256)]
+    [InlineData(257)]
+    public void SparseReferenceRepairPreservesReferencesAndOrdering(int length)
+    {
+        var random = new Random(length * 73);
+        for (int trial = 0; trial < 48; trial++)
+        {
+            ComparableItem?[] expected = Enumerable.Range(0, length)
+                .Select(i => i % 23 == 0 ? null : new ComparableItem(i / 3, i)).ToArray();
+            Array.Sort(expected);
+            var actual = (ComparableItem?[])expected.Clone();
+            for (int i = 0; i < trial % 24 + 1; i++)
+            {
+                int a = random.Next(length), b = random.Next(length);
+                (actual[a], actual[b]) = (actual[b], actual[a]);
+            }
+            Sortz.Sort(actual.AsSpan());
+            for (int i = 0; i < length; i++)
+                Assert.Equal(0, Comparer<ComparableItem?>.Default.Compare(expected[i], actual[i]));
+            Assert.Equal(expected.Select(x => x?.Id).OrderBy(x => x),
+                actual.Select(x => x?.Id).OrderBy(x => x));
+        }
+    }
+
+    [Theory]
+    [InlineData(64)]
+    [InlineData(128)]
+    [InlineData(256)]
+    public void DoubleCustomComparerStillBypassesProjection(int length)
+    {
+        double[] actual = Enumerable.Range(0, length).Select(i => (double)(i % 11 - i)).ToArray();
+        double[] expected = (double[])actual.Clone();
+        var comparer = Comparer<double>.Create(static (a, b) => b.CompareTo(a));
+        Array.Sort(expected, comparer);
+        Sortz.Sort(actual.AsSpan(), comparer);
+        Assert.Equal(expected, actual);
+    }
+}

@@ -68,14 +68,13 @@ public static partial class Sortz
         }
 
         comparer ??= Comparer<T>.Default;
-        if (TryOrdered(values, comparer))
-            return;
-
         if (typeof(T) == typeof(string) && values.Length >= 64 &&
             ReferenceEquals(comparer, Comparer<T>.Default))
         {
             var strings = MemoryMarshal.CreateSpan(
                 ref Unsafe.As<T, string?>(ref MemoryMarshal.GetReference(values)), values.Length);
+            if (TryOrderedCultureStrings(strings))
+                return;
             SortOrdinalPacked(strings);
             // Ordinal order often matches culture-sensitive order for identifiers.
             // Always verify against the actual comparer, never assume equivalence.
@@ -84,6 +83,8 @@ public static partial class Sortz
             if (values.Length >= 2048 && TrySortCultureStrings(strings))
                 return;
         }
+        else if (TryOrdered(values, comparer))
+            return;
 
         if (!typeof(T).IsValueType && ReferenceEquals(comparer, Comparer<T>.Default))
         {
@@ -413,6 +414,10 @@ public static partial class Sortz
             return;
 
         if (count >= 256 && TrySparseRepair(values))
+            return;
+
+        if (count is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
+            TryRepairSmallProjected(values, out _, out _))
             return;
 
         SortInt32Unordered(values);
@@ -1217,53 +1222,74 @@ public static partial class Sortz
         if (width < 4)
             return false;
 
-        int min = char.MaxValue;
-        for (int i = 0; i < Math.Min(count, 8); i++)
-        {
-            string? value = values[i];
-            if (value is null || value.Length < 4)
-                return false;
-            for (int j = 0; j < units; j++)
-                min = Math.Min(min, value[j]);
-        }
-
         uint symbolMask = (1u << width) - 1;
-        ulong baseValue = (ulong)(min & ~(int)(symbolMask >> 1));
-        const ulong lanes = 0x0001000100010001UL;
-        ulong repeatedBase = baseValue * lanes;
-        ulong mask = (ulong)symbolMask * lanes;
-        ulong reversedMask = BinaryPrimitives.ReverseEndianness(mask);
         uint indexMask = (1u << indexBits) - 1;
         int[]? rentedKeys = null;
         Span<int> keys = count <= 8192 ? stackalloc int[count] :
             (rentedKeys = ArrayPool<int>.Shared.Rent(count)).AsSpan(0, count);
         try
         {
-
-        for (int i = 0; i < count; i++)
+        // First try a fully verified, aligned alphabet: no sample reduction
+        // or per-key subtraction is necessary. For crossing alphabets retry
+        // the original sampled-base algorithm without touching the values.
+        if (count > 128 || !TryPackAlignedOrdinal32(values, keys, symbolMask, indexBits))
         {
-            string? value = values[i];
-            if (value is null || value.Length < 4)
-                return false;
-            ref byte data = ref Unsafe.As<char, byte>(ref MemoryMarshal.GetReference(value.AsSpan()));
-            ulong adjusted = Unsafe.ReadUnaligned<ulong>(ref data) - repeatedBase;
-            if ((adjusted & ~mask) != 0)
-                return false;
-            ulong prefix = Bmi2.X64.ParallelBitExtract(
-                BinaryPrimitives.ReverseEndianness(adjusted), reversedMask);
-            keys[i] = (int)((prefix << indexBits) | (uint)i);
+            int min = char.MaxValue;
+            for (int i = 0; i < Math.Min(count, 8); i++)
+            {
+                string? value = values[i];
+                if (value is null || value.Length < units)
+                    return false;
+                for (int j = 0; j < units; j++)
+                    min = Math.Min(min, value[j]);
+            }
+
+            ulong baseValue = (ulong)(min & ~(int)(symbolMask >> 1));
+            const ulong lanes = 0x0001000100010001UL;
+            ulong repeatedBase = baseValue * lanes;
+            ulong mask = (ulong)symbolMask * lanes;
+            ulong reversedMask = BinaryPrimitives.ReverseEndianness(mask);
+
+            for (int i = 0; i < count; i++)
+            {
+                string? value = values[i];
+                if (value is null || value.Length < units)
+                    return false;
+                ulong adjusted = ReadOrdinal4(value) - repeatedBase;
+                if ((adjusted & ~mask) != 0)
+                    return false;
+                ulong prefix = Bmi2.X64.ParallelBitExtract(
+                    BinaryPrimitives.ReverseEndianness(adjusted), reversedMask);
+                keys[i] = (int)((prefix << indexBits) | (uint)i);
+            }
         }
 
-        if (count <= 256) SortInt32(keys);
+        bool repaired = false;
+        ulong low = 0, high = 0;
+        if (count <= 128 && Vector512.IsHardwareAccelerated)
+        {
+            repaired = TryRepairSmallProjected(keys, out low, out high);
+            if (!repaired)
+                SimdSort.SortInt32(keys);
+        }
+        else if (count <= 256) SortInt32(keys);
         else SortPrefix32(keys, indexBits, units * width);
 
-        if (count <= 128)
+        if (repaired)
+            ApplySparseProjectedPermutation(values, keys, indexMask, low, high);
+        else if (count <= 128)
         {
+            // Gather into the GC-tracked inline buffer, then bulk-copy the
+            // references. Avoid a per-element write to the destination array.
             SmallReferenceBuffer buffer = default;
-            Span<string?> original = buffer;
-            values.CopyTo(original);
+            Span<string?> ordered = buffer;
+            ref string? source = ref MemoryMarshal.GetReference(values);
+            ref string? destination = ref MemoryMarshal.GetReference(ordered);
+            ref int packedKeys = ref MemoryMarshal.GetReference(keys);
             for (int i = 0; i < count; i++)
-                values[i] = original[(int)((uint)keys[i] & indexMask)];
+                Unsafe.Add(ref destination, i) = Unsafe.Add(ref source,
+                    (int)((uint)Unsafe.Add(ref packedKeys, i) & indexMask));
+            ordered[..count].CopyTo(values);
         }
         else
         {
@@ -1486,6 +1512,15 @@ public static partial class Sortz
                     Swap(values, nanCount++, i);
 
         Span<double> numbers = values[nanCount..];
+
+        // Compact SIMD keys halve the lane width on small disordered doubles.
+        // Exact collision repair retains every original bit pattern.
+        if (Vector512.IsHardwareAccelerated && numbers.Length is >= 64 and <= 256)
+        {
+            SortSmallDoubleProjected(numbers);
+            return;
+        }
+
         if (numbers.Length is >= 512 and <= 16384 &&
             (!Vector512.IsHardwareAccelerated || numbers.Length > 1024) &&
             (TrySortCompactDouble(numbers) || TrySortProjected(numbers)))

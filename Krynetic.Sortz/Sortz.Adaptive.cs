@@ -108,7 +108,35 @@ public static partial class Sortz
         bool descending = string.CompareOrdinal(previous, Unsafe.Add(ref data, length - 1)) > 0;
         if (descending)
         {
-            for (int i = 1; i < length; i++)
+            int i = 1;
+            int probe = Math.Min(length, 4);
+            for (; i < probe; i++)
+            {
+                string? current = Unsafe.Add(ref data, i);
+                if (string.CompareOrdinal(previous, current) < 0) return false;
+                previous = current;
+            }
+
+            // Compare cached ordinal prefixes before invoking the full comparer.
+            if (length >= 64 && BitConverter.IsLittleEndian &&
+                previous is not null && previous.Length >= 4)
+            {
+                ulong prior = OrdinalPrefix4(previous);
+                for (; i < length; i++)
+                {
+                    string? current = Unsafe.Add(ref data, i);
+                    if (current is null || current.Length < 4)
+                        break;
+                    ulong prefix = OrdinalPrefix4(current);
+                    if (prior < prefix ||
+                        (prior == prefix && string.CompareOrdinal(previous, current) < 0))
+                        return false;
+                    prior = prefix;
+                    previous = current;
+                }
+            }
+
+            for (; i < length; i++)
             {
                 string? current = Unsafe.Add(ref data, i);
                 if (string.CompareOrdinal(previous, current) < 0) return false;
@@ -117,7 +145,38 @@ public static partial class Sortz
         }
         else
         {
-            for (int i = 1; i < length; i++)
+            int i = 1;
+            // Keep the quick scalar rejection for random inputs.
+            int probe = Math.Min(length, 4);
+            for (; i < probe; i++)
+            {
+                string? current = Unsafe.Add(ref data, i);
+                if (string.CompareOrdinal(previous, current) > 0) return false;
+                previous = current;
+            }
+
+            // A four-code-unit prefix is sufficient to determine the exact
+            // ordinal direction whenever it differs. Cache the preceding
+            // prefix; equal prefixes and short/null strings use full comparison.
+            if (length >= 64 && BitConverter.IsLittleEndian &&
+                previous is not null && previous.Length >= 4)
+            {
+                ulong prior = OrdinalPrefix4(previous);
+                for (; i < length; i++)
+                {
+                    string? current = Unsafe.Add(ref data, i);
+                    if (current is null || current.Length < 4)
+                        break;
+                    ulong prefix = OrdinalPrefix4(current);
+                    if (prior > prefix ||
+                        (prior == prefix && string.CompareOrdinal(previous, current) > 0))
+                        return false;
+                    prior = prefix;
+                    previous = current;
+                }
+            }
+
+            for (; i < length; i++)
             {
                 string? current = Unsafe.Add(ref data, i);
                 if (string.CompareOrdinal(previous, current) > 0) return false;
