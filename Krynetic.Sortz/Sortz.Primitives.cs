@@ -40,6 +40,11 @@ public static partial class Sortz
         Span<byte> bytes = MemoryMarshal.AsBytes(values);
         int count = 0, i = 0;
         ref byte data = ref MemoryMarshal.GetReference(bytes);
+        if (bytes.Length == 128 && Vector512.IsHardwareAccelerated)
+        {
+            SortBoolean128(ref data);
+            return;
+        }
         if (Vector512.IsHardwareAccelerated)
         {
             // Four independent masks hide compare/popcount latency.
@@ -686,16 +691,15 @@ public static partial class Sortz
         }
 
         ref ulong words = ref Unsafe.As<Int128, ulong>(ref data);
-        for (; i <= length - 4; i += 4)
+        if (descending)
         {
-            var a = Vector512.LoadUnsafe(ref words, (nuint)(i - 1) * 2);
-            var b = Vector512.LoadUnsafe(ref words, (nuint)i * 2);
-            if (descending) (a, b) = (b, a);
-            ulong high = Vector512.ExtractMostSignificantBits(
-                Vector512.GreaterThan(a.AsInt64(), b.AsInt64())) >> 1;
-            ulong equal = Vector512.ExtractMostSignificantBits(Vector512.Equals(a, b)) >> 1;
-            ulong low = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(a, b));
-            if (((high | (equal & low)) & 0x55UL) != 0) return false;
+            for (; i <= length - 4; i += 4)
+                if (WideInversionMask(ref words, i - 1, true, true) != 0) return false;
+        }
+        else
+        {
+            for (; i <= length - 4; i += 4)
+                if (WideInversionMask(ref words, i - 1, true, false) != 0) return false;
         }
 
         for (; i < length; i++)
@@ -704,7 +708,7 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
-        if (descending) values.Reverse();
+        if (descending) ReverseWide(values);
         return true;
     }
 
@@ -725,14 +729,15 @@ public static partial class Sortz
         }
 
         ref ulong words = ref Unsafe.As<UInt128, ulong>(ref data);
-        for (; i <= length - 4; i += 4)
+        if (descending)
         {
-            var a = Vector512.LoadUnsafe(ref words, (nuint)(i - 1) * 2);
-            var b = Vector512.LoadUnsafe(ref words, (nuint)i * 2);
-            if (descending) (a, b) = (b, a);
-            ulong greater = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(a, b));
-            ulong equal = Vector512.ExtractMostSignificantBits(Vector512.Equals(a, b)) >> 1;
-            if ((((greater >> 1) | (equal & greater)) & 0x55UL) != 0) return false;
+            for (; i <= length - 4; i += 4)
+                if (WideInversionMask(ref words, i - 1, false, true) != 0) return false;
+        }
+        else
+        {
+            for (; i <= length - 4; i += 4)
+                if (WideInversionMask(ref words, i - 1, false, false) != 0) return false;
         }
 
         for (; i < length; i++)
@@ -741,7 +746,7 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
-        if (descending) values.Reverse();
+        if (descending) ReverseWide(values);
         return true;
     }
 
@@ -762,6 +767,8 @@ public static partial class Sortz
     private static void SortUnsigned128(Span<UInt128> values)
     {
         if (TryOrderedUInt128(values)) return;
+        if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
+            BitConverter.IsLittleEndian && TryRepairSmallWide(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<UInt128>.Default, false)) return;

@@ -1189,27 +1189,23 @@ public static partial class Sortz
             // the original strings. Full radix remains the dense fallback.
             bool sparse = TrySparseRepair(keys);
             if (!sparse) SortPrefix30(keys, indexBits);
-            string?[] references = ArrayPool<string?>.Shared.Rent(count);
-            Span<string?> original = references.AsSpan(0, count);
-            try
+            if (sparse)
+                ApplyProjectedCycles(values, keys, indexMask);
+            else
             {
-                values.CopyTo(original);
-                if (sparse)
+                string?[] references = ArrayPool<string?>.Shared.Rent(count);
+                Span<string?> original = references.AsSpan(0, count);
+                try
                 {
-                    for (int i = 0; i < count; i++)
-                    {
-                        int index = (int)(keys[i] & indexMask);
-                        if (index != i) values[i] = original[index];
-                    }
-                }
-                else
+                    values.CopyTo(original);
                     for (int i = 0; i < count; i++)
                         values[i] = original[(int)(keys[i] & indexMask)];
-            }
-            finally
-            {
-                original.Clear();
-                ArrayPool<string?>.Shared.Return(references);
+                }
+                finally
+                {
+                    original.Clear();
+                    ArrayPool<string?>.Shared.Return(references);
+                }
             }
 
             ref ulong keyData = ref MemoryMarshal.GetReference(keys);
@@ -1369,6 +1365,8 @@ public static partial class Sortz
 
         if (repaired)
             ApplySparseProjectedPermutation(values, keys, indexMask, low, high);
+        else if (sparse)
+            ApplyProjectedCycles(values, keys, (int)indexMask);
         else if (count <= 128)
         {
             // Gather into the GC-tracked inline buffer, then bulk-copy the
@@ -1390,17 +1388,8 @@ public static partial class Sortz
             try
             {
                 values.CopyTo(original);
-                if (sparse)
-                {
-                    for (int i = 0; i < count; i++)
-                    {
-                        int index = (int)((uint)keys[i] & indexMask);
-                        if (index != i) values[i] = original[index];
-                    }
-                }
-                else
-                    for (int i = 0; i < count; i++)
-                        values[i] = original[(int)((uint)keys[i] & indexMask)];
+                for (int i = 0; i < count; i++)
+                    values[i] = original[(int)((uint)keys[i] & indexMask)];
             }
             finally
             {
