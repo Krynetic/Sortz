@@ -10,16 +10,16 @@ public static partial class Sortz
     // A sorted projection is a permutation of the original source indices.
     // Mark completed cycles by restoring identity indices, retaining every
     // prefix bit for the exact collision repair that follows.
-    private static void ApplyProjectedCycles<TIndex>(Span<string?> values, Span<TIndex> keys, TIndex mask)
+    private static void ApplyProjectedCycles<T, TIndex>(Span<T> values, Span<TIndex> keys, TIndex mask)
         where TIndex : unmanaged, IBinaryInteger<TIndex>
     {
-        ref string? data = ref MemoryMarshal.GetReference(values);
+        ref T data = ref MemoryMarshal.GetReference(values);
         ref TIndex projected = ref MemoryMarshal.GetReference(keys);
         for (int i = 0; i < keys.Length; i++)
         {
             int source = int.CreateTruncating(Unsafe.Add(ref projected, i) & mask);
             if (source == i) continue;
-            string? saved = Unsafe.Add(ref data, i);
+            T saved = Unsafe.Add(ref data, i);
             int destination = i;
             do
             {
@@ -86,17 +86,16 @@ public static partial class Sortz
 
     // Only the inversion endpoints can change on sparse transpositions.
     // Failure leaves a valid permutation for the general projected sorter.
-    private static bool TryRepairSmallWide<T>(Span<T> values, bool signed)
-        where T : unmanaged, IComparable<T>
+    private static bool TryRepairSmallWide(Span<UInt128> values)
     {
         int length = values.Length;
-        ref T input = ref MemoryMarshal.GetReference(values);
-        ref ulong words = ref Unsafe.As<T, ulong>(ref input);
+        ref UInt128 input = ref MemoryMarshal.GetReference(values);
+        ref ulong words = ref Unsafe.As<UInt128, ulong>(ref input);
         UInt128 inversions = 0;
         int i = 0, count = 0;
         for (; i <= length - 5; i += 4)
         {
-            ulong mask = WideInversionMask(ref words, i, signed, false);
+            ulong mask = WideInversionMask(ref words, i, false, false);
             if (mask == 0) continue;
             count += BitOperations.PopCount(mask);
             if (count > 16 || (i < 16 && count > 4)) return false;
@@ -105,14 +104,14 @@ public static partial class Sortz
             inversions |= (UInt128)packed << i;
         }
         for (; i < length - 1; i++)
-            if (Unsafe.Add(ref input, i).CompareTo(Unsafe.Add(ref input, i + 1)) > 0)
+            if (Unsafe.Add(ref input, i) > Unsafe.Add(ref input, i + 1))
                 inversions |= UInt128.One << i;
         UInt128 positions = inversions | (inversions << 1);
         ulong low = (ulong)positions, high = (ulong)(positions >> 64);
         count = BitOperations.PopCount(low) + BitOperations.PopCount(high);
         if (count == 0) return true;
         if (count > 32) return false;
-        Span<T> candidates = stackalloc T[count];
+        Span<UInt128> candidates = stackalloc UInt128[count];
         int n = 0;
         for (ulong bits = low; bits != 0; bits &= bits - 1)
             candidates[n++] = Unsafe.Add(ref input, BitOperations.TrailingZeroCount(bits));
@@ -124,8 +123,6 @@ public static partial class Sortz
             Unsafe.Add(ref input, BitOperations.TrailingZeroCount(bits)) = candidates[n++];
         for (ulong bits = high; bits != 0; bits &= bits - 1)
             Unsafe.Add(ref input, 64 + BitOperations.TrailingZeroCount(bits)) = candidates[n++];
-        return signed
-            ? TryOrderedInt128(MemoryMarshal.Cast<T, Int128>(values))
-            : TryOrderedUInt128(MemoryMarshal.Cast<T, UInt128>(values));
+        return TryOrderedUInt128(values);
     }
 }

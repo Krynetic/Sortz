@@ -20,6 +20,61 @@ public static partial class Sortz
         MaxDegreeOfParallelism = Math.Max(1, ParallelSortProcessorCount)
     };
 
+    // Decimal prefix extraction is independent per value. Use the same
+    // exact normalization as the sequential path, with bounded workers
+    // and pooled arrays so no caller-owned span crosses a thread boundary.
+    private static bool TryParallelDecimalProjection(ReadOnlySpan<decimal> values,
+        Span<int> keys, uint indexMask, out uint first, out uint varying)
+    {
+        first = varying = 0;
+        int length = values.Length;
+        if (length < 8192 || ParallelSortProcessorCount < 2 ||
+            Volatile.Read(ref parallelSortActive) != 0 ||
+            Interlocked.CompareExchange(ref parallelSortActive, 1, 0) != 0)
+            return false;
+
+        decimal[]? source = null;
+        int[]? destination = null;
+        try
+        {
+            source = ArrayPool<decimal>.Shared.Rent(length);
+            destination = ArrayPool<int>.Shared.Rent(length);
+            values.CopyTo(source.AsSpan(0, length));
+            Span<int> parts = stackalloc int[4];
+            uint firstPrefix = ((uint)(DecimalPrefix(source[0], parts) >> 32) ^
+                0x80000000u) & ~indexMask;
+            int differences = 0;
+            int workers = Math.Min(ParallelSortProcessorCount, Math.Max(2, length / 2048));
+            decimal[] input = source;
+            int[] output = destination;
+            Parallel.For(0, workers, SortParallelOptions, worker =>
+            {
+                Span<int> localParts = stackalloc int[4];
+                int start = ParallelBoundary(length, worker, workers);
+                int end = ParallelBoundary(length, worker + 1, workers);
+                uint local = 0;
+                for (int i = start; i < end; i++)
+                {
+                    uint prefix = ((uint)(DecimalPrefix(input[i], localParts) >> 32) ^
+                        0x80000000u) & ~indexMask;
+                    output[i] = (int)(prefix | (uint)i);
+                    local |= prefix ^ firstPrefix;
+                }
+                Interlocked.Or(ref differences, (int)local);
+            });
+            destination.AsSpan(0, length).CopyTo(keys);
+            first = firstPrefix;
+            varying = (uint)differences;
+            return true;
+        }
+        finally
+        {
+            if (destination is not null) ArrayPool<int>.Shared.Return(destination);
+            if (source is not null) ArrayPool<decimal>.Shared.Return(source);
+            Volatile.Write(ref parallelSortActive, 0);
+        }
+    }
+
     // Exact culture comparison can dominate a large ordered string sort.
     // Probe first to keep random/sparse disorder on the sequential path.
     // Every adjacent pair, including chunk boundaries, is checked once.

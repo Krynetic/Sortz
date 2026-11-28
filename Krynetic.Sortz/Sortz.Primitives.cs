@@ -629,6 +629,19 @@ public static partial class Sortz
     private static bool TryOrderedInteger<T>(Span<T> values) where T : unmanaged, IBinaryInteger<T>
     {
         if (values.Length < 2) return true;
+        // Keep the batched order check off all shared float/projected-key
+        // paths and only use it on large descending 64-bit inputs.
+        if ((typeof(T) == typeof(ulong) || typeof(T) == typeof(long)) &&
+            values.Length >= 4096 && Vector512.IsHardwareAccelerated &&
+            values[0] > values[^1])
+        {
+            for (int i = 1; i < 5; i++)
+                if (values[i - 1] < values[i]) return false;
+            if (!CheckOrdered64(ref MemoryMarshal.GetReference(values), values.Length, 5, true))
+                return false;
+            values.Reverse();
+            return true;
+        }
         return TryOrderedNumeric(values);
     }
 
@@ -753,8 +766,6 @@ public static partial class Sortz
     private static void SortInt128(Span<Int128> values)
     {
         if (TryOrderedInt128(values)) return;
-        if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
-            BitConverter.IsLittleEndian && TryRepairSmallWide(values, true)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<Int128>.Default, true)) return;
@@ -770,7 +781,7 @@ public static partial class Sortz
     {
         if (TryOrderedUInt128(values)) return;
         if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
-            BitConverter.IsLittleEndian && TryRepairSmallWide(values, false)) return;
+            BitConverter.IsLittleEndian && TryRepairSmallWide(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<UInt128>.Default, false)) return;
@@ -862,7 +873,11 @@ public static partial class Sortz
             uint first = 0, varying = 0;
             Span<int> parts = stackalloc int[4];
             int index = 0;
-            if (typeof(T) == typeof(ulong) && Vector512.IsHardwareAccelerated)
+            if (typeof(T) == typeof(decimal) && length >= 8192 &&
+                TryParallelDecimalProjection(MemoryMarshal.Cast<T, decimal>(values),
+                    keys, indexMask, out first, out varying))
+                index = length;
+            else if (typeof(T) == typeof(ulong) && Vector512.IsHardwareAccelerated)
             {
                 ref ulong words = ref Unsafe.As<T, ulong>(ref input);
                 var signMask = Vector512.Create(sign);
@@ -926,17 +941,21 @@ public static partial class Sortz
                 TryRepairSmallProjected(keys, out sparseLow, out sparseHigh);
             // Decimal comparisons are expensive; repair compact integer
             // keys first, then resolve equal prefixes with the exact comparer.
-            if (!repaired && !(typeof(T) == typeof(decimal) && length >= 256 &&
-                TrySparseRepair(keys)))
+            bool sparse = !repaired && typeof(T) == typeof(decimal) && length >= 256 &&
+                TrySparseRepair(keys);
+            if (!repaired && !sparse)
                 SortProjectedInt32(keys, indexBits);
             int maxCollision = Math.Max(64, length / 8);
             for (int i = maxCollision; i < length; i += maxCollision)
                 if (((uint)keys[i] & ~indexMask) == ((uint)keys[i - maxCollision] & ~indexMask))
                     return false;
 
-            if (repaired)
+            if (repaired || sparse)
             {
-                ApplySparseProjectedPermutation(values, keys, indexMask, sparseLow, sparseHigh);
+                if (repaired)
+                    ApplySparseProjectedPermutation(values, keys, indexMask, sparseLow, sparseHigh);
+                else
+                    ApplyProjectedCycles(values, keys, (int)indexMask);
                 for (int i = 1; i < length; i++)
                 {
                     i = NextProjectedCollision(ref keyData, i, length, indexMask);

@@ -30,12 +30,6 @@ public static partial class Sortz
 
         if (Vector512.IsHardwareAccelerated && Vector512<T>.IsSupported)
         {
-            if ((typeof(T) == typeof(ulong) || typeof(T) == typeof(long)) && length >= 256)
-            {
-                if (!CheckOrdered64(ref data, length, i, descending)) return false;
-                if (descending && reverseDescending) values.Reverse();
-                return true;
-            }
             if (typeof(T) == typeof(int) && descending && length > Vector512<T>.Count)
             {
                 int descendingWidth = Vector512<T>.Count;
@@ -241,13 +235,6 @@ public static partial class Sortz
                         return false;
             }
         }
-
-        // Sparse transpositions can be repaired directly from SIMD inversion
-        // masks. Avoid moving the entire monotonic subsequence in that case.
-        if (length is >= 1024 and <= 65536 && Vector512.IsHardwareAccelerated &&
-            (typeof(T) == typeof(float) || typeof(T) == typeof(int) ||
-             typeof(T) == typeof(ulong)) && TryRepairSparseVector(values))
-            return true;
 
         int capacity = length >> 3;
         T[]? rented = null;
