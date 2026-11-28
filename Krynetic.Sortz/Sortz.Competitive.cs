@@ -94,7 +94,7 @@ public static partial class Sortz
     {
         int length = keys.Length;
         ref int data = ref MemoryMarshal.GetReference(keys);
-        uint first = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+        ulong first = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
             Vector512.LoadUnsafe(ref data), Vector512.LoadUnsafe(ref data, 1)));
         if (BitOperations.PopCount(first) > 4)
             return false;
@@ -103,7 +103,7 @@ public static partial class Sortz
         int i = 17;
         for (; i <= length - 16; i += 16)
         {
-            uint mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+            ulong mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
                 Vector512.LoadUnsafe(ref data, (nuint)(i - 1)),
                 Vector512.LoadUnsafe(ref data, (nuint)i)));
             inversions |= (UInt128)mask << i;
@@ -112,7 +112,7 @@ public static partial class Sortz
         if (i < length)
         {
             int tail = length - 16;
-            uint mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
+            ulong mask = Vector512.ExtractMostSignificantBits(Vector512.GreaterThan(
                 Vector512.LoadUnsafe(ref data, (nuint)(tail - 1)),
                 Vector512.LoadUnsafe(ref data, (nuint)tail)));
             inversions |= (UInt128)mask << tail;
