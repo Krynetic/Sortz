@@ -758,7 +758,6 @@ public static partial class Sortz
         if (TryOrderedInt128(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
-        if (values.Length is >= 512 and <= 2048 && TryBucketWide(values, true)) return;
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<Int128>.Default, true)) return;
         if (values.Length <= 1048576 && TryProjected128(values, Comparer<Int128>.Default, true)) return;
         var bits = MemoryMarshal.Cast<Int128, UInt128>(values);
@@ -776,76 +775,6 @@ public static partial class Sortz
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<UInt128>.Default, false)) return;
         if (values.Length <= 1048576 && TryProjected128(values, Comparer<UInt128>.Default, false)) return;
         SortRadix128(values);
-    }
-
-    // Distribute by the most significant digit; the signed high bit is
-    // biased without touching the actual keys. Sort each bounded bucket
-    // exactly, including values sharing their entire high 64-bit word.
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static bool TryBucketWide<T>(Span<T> values, bool signed)
-        where T : unmanaged, IBinaryInteger<T>
-    {
-        int length = values.Length;
-        int width = Math.Clamp(BitOperations.Log2((uint)length) - 1, 8, 10);
-        int buckets = 1 << width, shift = 64 - width;
-        uint bias = signed ? (uint)(buckets >> 1) : 0;
-        Span<int> counts = stackalloc int[buckets];
-        counts.Clear();
-        ref int histogram = ref MemoryMarshal.GetReference(counts);
-        ref T input = ref MemoryMarshal.GetReference(values);
-        for (int i = 0; i < length; i++)
-        {
-            ulong high = (ulong)(Unsafe.As<T, UInt128>(ref Unsafe.Add(ref input, i)) >> 64);
-            uint digit = (uint)(high >> shift) ^ bias;
-            if (++Unsafe.Add(ref histogram, (int)digit) > 32)
-                return false;
-        }
-        PrefixPrimitive(counts);
-        Span<T> scratch = stackalloc T[length];
-        ref T output = ref MemoryMarshal.GetReference(scratch);
-        for (int i = 0; i < length; i++)
-        {
-            T value = Unsafe.Add(ref input, i);
-            ulong high = (ulong)(Unsafe.As<T, UInt128>(ref value) >> 64);
-            uint digit = (uint)(high >> shift) ^ bias;
-            Unsafe.Add(ref output, Unsafe.Add(ref histogram, (int)digit)++) = value;
-        }
-
-        int start = 0;
-        for (int b = 0; b < buckets; b++)
-        {
-            int end = Unsafe.Add(ref histogram, b);
-            int size = end - start;
-            if (size == 0) continue;
-            ref T src = ref Unsafe.Add(ref output, start);
-            ref T dst = ref Unsafe.Add(ref input, start);
-            T first = src;
-            if (size == 1) dst = first;
-            else if (size == 2)
-            {
-                T second = Unsafe.Add(ref src, 1);
-                bool swap = first > second;
-                dst = swap ? second : first;
-                Unsafe.Add(ref dst, 1) = swap ? first : second;
-            }
-            else
-            {
-                dst = first;
-                for (int i = 1; i < size; i++)
-                {
-                    T value = Unsafe.Add(ref src, i);
-                    int j = i;
-                    while (j > 0 && Unsafe.Add(ref dst, j - 1) > value)
-                    {
-                        Unsafe.Add(ref dst, j) = Unsafe.Add(ref dst, j - 1);
-                        j--;
-                    }
-                    Unsafe.Add(ref dst, j) = value;
-                }
-            }
-            start = end;
-        }
-        return true;
     }
 
     private static void SortRadix128(Span<UInt128> values)
@@ -1032,21 +961,10 @@ public static partial class Sortz
                 (rented = ArrayPool<T>.Shared.Rent(length)).AsSpan(0, length);
             try
             {
-                // Keep the original measured projection gather for medium
-                // and small keys, where the source fits in L1.
+                values.CopyTo(original);
                 ref T copy = ref MemoryMarshal.GetReference(original);
-                if (length < 4096)
-                {
-                    values.CopyTo(original);
-                    for (int i = 0; i < length; i++)
-                        Unsafe.Add(ref input, i) = Unsafe.Add(ref copy, (int)((uint)Unsafe.Add(ref keyData, i) & indexMask));
-                }
-                else
-                {
-                    for (int i = 0; i < length; i++)
-                        Unsafe.Add(ref copy, i) = Unsafe.Add(ref input, (int)((uint)Unsafe.Add(ref keyData, i) & indexMask));
-                    original.CopyTo(values);
-                }
+                for (int i = 0; i < length; i++)
+                    Unsafe.Add(ref input, i) = Unsafe.Add(ref copy, (int)((uint)Unsafe.Add(ref keyData, i) & indexMask));
 
                 // Most projected keys are distinct. Scan adjacent keys once,
                 // entering collision repair only when their prefixes match.
