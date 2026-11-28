@@ -1,0 +1,121 @@
+using Xunit;
+
+namespace Krynetic.Sortz.Tests;
+
+public sealed class CompetitivePathTests
+{
+    [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(65)]
+    [InlineData(127)]
+    [InlineData(128)]
+    [InlineData(129)]
+    [InlineData(255)]
+    [InlineData(256)]
+    [InlineData(257)]
+    public void DoubleProjectionPreservesOrderingAndEveryBit(int length)
+    {
+        var random = new Random(length);
+        for (int pattern = 0; pattern < 8; pattern++)
+        {
+            double[] values = new double[length + 2];
+            values[0] = 123456789;
+            values[^1] = -123456789;
+            Span<double> slice = values.AsSpan(1, length);
+            for (int i = 0; i < length; i++)
+            {
+                long raw = random.NextInt64(long.MinValue, long.MaxValue);
+                slice[i] = pattern switch
+                {
+                    0 => BitConverter.Int64BitsToDouble(raw),
+                    1 => BitConverter.Int64BitsToDouble(0x3ff0000000000000L | (raw & 0xfffff)),
+                    2 => BitConverter.Int64BitsToDouble(unchecked((long)0xbff0000000000000UL) | (raw & 0xfffff)),
+                    3 => (random.NextDouble() - .5) * 2_000_000,
+                    4 => i % 4 == 0 ? BitConverter.Int64BitsToDouble(long.MinValue) :
+                         i % 4 == 1 ? 0d : i % 4 == 2 ? double.PositiveInfinity : double.NegativeInfinity,
+                    5 => i % 5 == 0 ? BitConverter.Int64BitsToDouble(0x7ff0000000000001L + i) :
+                         (random.NextDouble() - .5) * 100,
+                    6 => BitConverter.Int64BitsToDouble((raw & long.MinValue) | (raw & 0xfffff)),
+                    _ => i % 7 == 0 ? 1d : random.NextDouble()
+                };
+            }
+
+            if (pattern == 3 || pattern == 5)
+            {
+                slice.Sort();
+                for (int i = 0; i < length; i += 31)
+                {
+                    int j = random.Next(length);
+                    (slice[i], slice[j]) = (slice[j], slice[i]);
+                }
+            }
+
+            double[] expected = slice.ToArray();
+            long[] originalBits = expected.Select(BitConverter.DoubleToInt64Bits).OrderBy(x => x).ToArray();
+            Array.Sort(expected);
+            Sortz.Sort(slice);
+            Assert.Equal(expected, slice.ToArray());
+            Assert.Equal(originalBits, slice.ToArray().Select(BitConverter.DoubleToInt64Bits).OrderBy(x => x).ToArray());
+            Assert.Equal(123456789d, values[0]);
+            Assert.Equal(-123456789d, values[^1]);
+        }
+    }
+
+    [Theory]
+    [InlineData(63)]
+    [InlineData(64)]
+    [InlineData(128)]
+    [InlineData(129)]
+    [InlineData(1024)]
+    [InlineData(10000)]
+    public void OrdinalPrefixChecksEveryAdjacentPair(int length)
+    {
+        var random = new Random(length);
+        string?[] special = [null, "", "\0", "\0\0\0", "\0\0\0\0", "abc", "abc\0", "abc\0x",
+            "abcd", "abcdx", "abcdy", "\u00ffabc", "\u0100abc", "a\u0100bc", "a\u00ffbc",
+            "\ud800abc", "\udfffabc", "😀abc", "\uffffabc"];
+        for (int pattern = 0; pattern < 5; pattern++)
+        {
+            string?[] expected = Enumerable.Range(0, length).Select(i => pattern == 0 || pattern == 1
+                ? special[random.Next(special.Length)]
+                : pattern == 2
+                    ? new string('a', 4) + (char)random.Next(65536)
+                    : string.Create(8, random, static (s, r) =>
+                    {
+                        for (int j = 0; j < s.Length; j++) s[j] = (char)('a' + r.Next(26));
+                    })).ToArray();
+            Array.Sort(expected, StringComparer.Ordinal);
+            string?[] actual = new string?[length + 2];
+            actual[0] = "left sentinel";
+            actual[^1] = "right sentinel";
+            expected.CopyTo(actual, 1);
+            Span<string?> slice = actual.AsSpan(1, length);
+
+            // Ordered, late inversion, full-prefix collisions, alphabet
+            // compression and reverse-ordered paths.
+            if (pattern == 1 || pattern == 3)
+                (slice[length - 2], slice[length - 1]) = (slice[length - 1], slice[length - 2]);
+            if (pattern == 4) slice.Reverse();
+
+            Sortz.Sort(slice, StringComparer.Ordinal);
+            Assert.Equal(expected, slice.ToArray());
+            Assert.Equal("left sentinel", actual[0]);
+            Assert.Equal("right sentinel", actual[^1]);
+        }
+    }
+
+    [Theory]
+    [InlineData(64)]
+    [InlineData(128)]
+    [InlineData(256)]
+    public void DoubleCustomComparerStillBypassesProjection(int length)
+    {
+        double[] actual = Enumerable.Range(0, length).Select(i => (double)(i % 11 - i)).ToArray();
+        double[] expected = (double[])actual.Clone();
+        var comparer = Comparer<double>.Create(static (a, b) => b.CompareTo(a));
+        Array.Sort(expected, comparer);
+        Sortz.Sort(actual.AsSpan(), comparer);
+        Assert.Equal(expected, actual);
+    }
+}
