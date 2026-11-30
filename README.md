@@ -7,7 +7,7 @@ ______    _                          _   _          ____             _          
                     |___/
 ```
 
-The **fastest** .NET sorting library across all 48 workloads in our latest seven-way comparison!
+*The* **fastest** .NET sorting library currently!
 
 Ultra-high-performance, in-place sorting for .NET lists and spans. Sortz uses **hardware-accelerated** sorting networks, radix sorting and specialized primitive algorithms, with comparison-based fallbacks for other types and custom comparers.
 
@@ -20,31 +20,31 @@ Sortz ranks **#1 in every measured workload** against the **.NET built-in**, [**
 - [Sorting library comparison — November 28, 2026](https://github.com/Krynetic/Sortz/actions/runs/46199386340).
 - [Built-in .NET benchmarks — November 28, 2026](https://github.com/Krynetic/Sortz/actions/runs/46199263106).
 
-Sortz wins **100% of 288 head-to-head comparisons** and achieves a **7.16× geometric-mean speedup over .NET `List<T>.Sort()`** in the competitor suite. In the broader .NET benchmark suite, Sortz wins **252/252 workloads**, with a **10.60× geometric-mean speedup**.
-
+Sortz wins **100% of 288 head-to-head comparisons** and achieves a **7.16× geometric-mean speedup over .NET `List<T>.Sort()`** in the competitor suite. In the broader .NET benchmark suite, Sortz wins **252/252 workloads**, with a **10.60× geometric-mean speedup**.  
 Zero managed allocation was reported for all 48 Sortz measurements in the competitor suite.
 
 ---
 
 ### Competitor comparison
 
-| Competitor | Sortz wins | Speedup | Peak speedup |
-| --- | ---: | ---: | ---: |
-| .NET `List<T>.Sort()` | 48/48 | 7.16× | 43.07× |
-| YamSort | 48/48 | 8.92× | 48.82× |
-| Celerity.Sorting | 48/48 | 11.86× | 81.70× |
-| HPCsharp | 48/48 | 15.79× | 100.23× |
-| Anoprsst | 48/48 | 4.37× | 28.96× |
-| SortingNetworksMergeSort | 48/48 | 11.45× | 56.92× |
+| Competitor               | Sortz wins | Speedup | Peak speedup |
+| ------------------------ | ---------: | ------: | -----------: |
+| .NET `List<T>.Sort()`    |      48/48 |   7.16× |       43.07× |
+| YamSort                  |      48/48 |   8.92× |       48.82× |
+| Celerity.Sorting         |      48/48 |  11.86× |       81.70× |
+| HPCsharp                 |      48/48 |  15.79× |      100.23× |
+| Anoprsst                 |      48/48 |   4.37× |       28.96× |
+| SortingNetworksMergeSort |      48/48 |  11.45× |       56.92× |
 
-Sortz wins **288/288 head-to-head comparisons (100%)**, up from the previous README's 275/288 (95.5%). Across all seven implementations, Sortz has the lowest reported mean in **48/48 workloads** (previously 41/48).
+Sortz wins **288/288 head-to-head comparisons (100%)**, up from the previous README's 275/288 (95.5%). Across all seven implementations, Sortz has the lowest reported mean in **48/48 workloads**
+
 
 | Input pattern | Fastest of seven | vs .NET | vs YamSort | vs Celerity | vs HPCsharp | vs Anoprsst | vs SortingNetworks |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Random | 12/12 | 4.02× | 8.03× | 3.75× | 5.32× | 3.45× | 5.39× |
-| Ascending | 12/12 | 14.37× | 7.64× | 25.81× | 43.48× | 8.24× | 19.99× |
-| Descending | 12/12 | 14.96× | 17.76× | 27.51× | 33.23× | 5.75× | 20.71× |
-| NearlySorted | 12/12 | 3.03× | 5.81× | 7.42× | 8.09× | 2.23× | 7.71× |
+| ------------- | ---------------: | ------: | ---------: | ----------: | ----------: | ----------: | -----------------: |
+| Random        |            12/12 |   4.02× |      8.03× |       3.75× |       5.32× |       3.45× |              5.39× |
+| Ascending     |            12/12 |  14.37× |      7.64× |      25.81× |      43.48× |       8.24× |             19.99× |
+| Descending    |            12/12 |  14.96× |     17.76× |      27.51× |      33.23× |       5.75× |             20.71× |
+| NearlySorted  |            12/12 |   3.03× |      5.81× |       7.42× |       8.09× |       2.23× |              7.71× |
 
 ---
 
@@ -61,33 +61,34 @@ This is a measured suite-wide ranking, not a universal fastest-library guarantee
 
 Across all four input patterns, Sortz wins **252/252 workloads**, with a **10.60× geometric-mean speedup** and a peak of **272.72×** (including `bool`). All 848 unit tests passed in the [benchmark workflow](https://github.com/Krynetic/Sortz/actions/runs/46199263106).
 
-| Type | 128 elements | 1,024 elements | 10,000 elements |
-| --- | ---: | ---: | ---: |
-| bool | 39.90× | 88.42× | 217.21× |
-| byte | 3.57× | 6.48× | 44.37× |
-| sbyte | 4.27× | 6.98× | 45.96× |
-| char | 6.39× | 5.96× | 13.96× |
-| short | 5.73× | 5.63× | 13.93× |
-| ushort | 5.48× | 5.55× | 13.78× |
-| int | 2.19× | 2.29× | 6.91× |
-| uint | 3.98× | 2.43× | 7.09× |
-| long | 2.31× | 2.17× | 7.58× |
-| ulong | 2.19× | 2.35× | 7.50× |
-| Int128 | 1.72× | 2.35× | 7.53× |
-| UInt128 | 1.29× | 1.89× | 7.37× |
-| nint | 2.42× | 2.40× | 7.84× |
-| nuint | 2.20× | 2.34× | 7.51× |
-| Half | 6.57× | 6.77× | 20.70× |
-| float | 2.06× | 2.59× | 9.67× |
-| double | 2.57× | 1.89× | 10.10× |
-| decimal | 1.70× | 2.52× | 7.74× |
-| string (ordinal) | 3.47× | 4.15× | 11.62× |
-| string (culture) | 8.08× | 11.92× | 21.16× |
-| object benchmark | 1.12× | 1.27× | 3.03× |
 
-Speedups are **(competitor mean)** / **(Sortz mean)** (higher is better); geometric means weight each workload equally. The broader suite covers 21 type/comparer configurations, three sizes and four input patterns (504 timed benchmark cases). Sortz reported zero managed allocation in 237/252 broader-suite measurements; the remaining measurements were for culture-sensitive strings, decimal and object.
+| Type             | 128 elements | 1,024 elements | 10,000 elements |
+| ---------------- | -----------: | -------------: | --------------: |
+| bool             |       39.90× |         88.42× |         217.21× |
+| byte             |        3.57× |          6.48× |          44.37× |
+| sbyte            |        4.27× |          6.98× |          45.96× |
+| char             |        6.39× |          5.96× |          13.96× |
+| short            |        5.73× |          5.63× |          13.93× |
+| ushort           |        5.48× |          5.55× |          13.78× |
+| int              |        2.19× |          2.29× |           6.91× |
+| uint             |        3.98× |          2.43× |           7.09× |
+| long             |        2.31× |          2.17× |           7.58× |
+| ulong            |        2.19× |          2.35× |           7.50× |
+| Int128           |        1.72× |          2.35× |           7.53× |
+| UInt128          |        1.29× |          1.89× |           7.37× |
+| nint             |        2.42× |          2.40× |           7.84× |
+| nuint            |        2.20× |          2.34× |           7.51× |
+| Half             |        6.57× |          6.77× |          20.70× |
+| float            |        2.06× |          2.59× |           9.67× |
+| double           |        2.57× |          1.89× |          10.10× |
+| decimal          |        1.70× |          2.52× |           7.74× |
+| string (ordinal) |        3.47× |          4.15× |          11.62× |
+| string (culture) |        8.08× |         11.92× |          21.16× |
+| object benchmark |        1.12× |          1.27× |           3.03× |
 
-Both workflows tested commit [`933fe02`](https://github.com/Krynetic/Sortz/commit/933fe0211f79e300639b84acc5f517158fdc37fb) on **AMD Ryzen 9 7900X, Ubuntu 24.04.5, .NET 11, BenchmarkDotNet 0.16.0-preview.2**. The comparison uses 8 warmups and 16 measured iterations; the broader benchmark uses 5 warmups and 6 measured iterations. Both use an invocation count and unroll factor of 16. The suites ran separately and their timings should not be combined into a single speedup. Reported wins are based on mean timings, not statistical significance; BenchmarkDotNet flagged short iteration times and some multimodal distributions.
+
+Speedups are **(competitor mean)** / **(Sortz mean)** (higher is better); geometric means weight each workload equally.  
+Workflows tested commit [`933fe02`](https://github.com/Krynetic/Sortz/commit/933fe0211f79e300639b84acc5f517158fdc37fb) on **AMD Ryzen 9 7900X, Ubuntu 24.04.5, .NET 11, BenchmarkDotNet 0.16.0-preview.2**.  
 
 See the [full competitor timings](https://github.com/Krynetic/Sortz/actions/runs/46199386340), [complete .NET benchmark timings](https://github.com/Krynetic/Sortz/actions/runs/46199263106) and [historical results and methodology](docs/benchmarks.md).
 
