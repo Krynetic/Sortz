@@ -233,6 +233,18 @@ public static partial class Sortz
             return;
         }
 
+        if (Avx512BW.IsSupported && length is >= 8192 and <= 16384)
+        {
+            // Uniform low bytes can be emitted directly by the two-digit sorter.
+            var lowBytes = Vector512.LoadUnsafe(ref MemoryMarshal.GetReference(values))
+                & Vector512.Create((ushort)0xff);
+            if (!Vector512.EqualsAll(lowBytes, Vector512.Create((ushort)(values[0] & 0xff))))
+            {
+                SortUInt16Histogram(values);
+                return;
+            }
+        }
+
         Span<int> counts = stackalloc int[512];
         counts.Clear();
         ref int h = ref MemoryMarshal.GetReference(counts);
@@ -280,6 +292,39 @@ public static partial class Sortz
             }
         }
         finally { if (rented is not null) ArrayPool<ushort>.Shared.Return(rented); }
+    }
+
+    private static void SortUInt16Histogram(Span<ushort> values)
+    {
+        const int Size = 1 << 16;
+        ushort[] rented = ArrayPool<ushort>.Shared.Rent(Size);
+        try
+        {
+            Span<ushort> counts = rented.AsSpan(0, Size);
+            counts.Clear();
+            ref ushort histogram = ref MemoryMarshal.GetReference(counts);
+            foreach (ushort value in values)
+                Unsafe.Add(ref histogram, value)++;
+
+            int offset = 0;
+            ref ushort output = ref MemoryMarshal.GetReference(values);
+            for (int bucket = 0; bucket < Size; bucket += Vector512<ushort>.Count)
+            {
+                var frequencies = Vector512.LoadUnsafe(ref histogram, (nuint)bucket);
+                uint occupied = ~(uint)Vector512.ExtractMostSignificantBits(
+                    Vector512.Equals(frequencies, Vector512<ushort>.Zero));
+                while (occupied != 0)
+                {
+                    int key = bucket + BitOperations.TrailingZeroCount(occupied);
+                    int frequency = Unsafe.Add(ref histogram, key);
+                    if (frequency == 1) Unsafe.Add(ref output, offset) = (ushort)key;
+                    else values.Slice(offset, frequency).Fill((ushort)key);
+                    offset += frequency;
+                    occupied &= occupied - 1;
+                }
+            }
+        }
+        finally { ArrayPool<ushort>.Shared.Return(rented); }
     }
 
     private static void SortUInt32(Span<uint> values)
