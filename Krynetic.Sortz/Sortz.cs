@@ -83,10 +83,7 @@ public static partial class Sortz
             if (values.Length >= 2048 && TrySortCultureStrings(strings))
                 return;
         }
-        else if (!typeof(T).IsValueType && ReferenceTraits<T>.Comparable &&
-            ReferenceEquals(comparer, Comparer<T>.Default)
-                ? TryOrderedComparableReference(values, comparer)
-                : TryOrdered(values, comparer))
+        else if (TryOrdered(values, comparer))
             return;
 
         if (!typeof(T).IsValueType && ReferenceEquals(comparer, Comparer<T>.Default))
@@ -1585,39 +1582,6 @@ public static partial class Sortz
         return true;
     }
 
-    private static bool TryOrderedComparableReference<T>(Span<T> values, IComparer<T> comparer)
-    {
-        int i = 1, order = 0;
-        while (i < values.Length)
-        {
-            T previous = values[i - 1], current = values[i];
-            order = previous is null || current is null
-                ? comparer.Compare(previous, current)
-                : ComparableReference(previous).CompareTo(current);
-            if (order != 0)
-                break;
-            i++;
-        }
-
-        if (i == values.Length)
-            return true;
-
-        bool descending = order > 0;
-        while (++i < values.Length)
-        {
-            T previous = values[i - 1], current = values[i];
-            order = previous is null || current is null
-                ? comparer.Compare(previous, current)
-                : ComparableReference(previous).CompareTo(current);
-            if (descending ? order < 0 : order > 0)
-                return false;
-        }
-
-        if (descending)
-            values.Reverse();
-
-        return true;
-    }
 
     private static void SortDouble(Span<double> values)
     {
