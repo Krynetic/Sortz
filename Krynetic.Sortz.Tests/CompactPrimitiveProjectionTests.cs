@@ -59,6 +59,29 @@ public sealed class CompactPrimitiveProjectionTests
     }
 
     [Theory]
+    [InlineData(8192)]
+    [InlineData(10001)]
+    [InlineData(16384)]
+    public void UInt16HistogramKeepsWritesInsideTheSpan(int count)
+    {
+        var random = new Random(count);
+        ushort[] values = new ushort[count + 2];
+        values[0] = 0x1234;
+        values[^1] = 0x5678;
+        Span<ushort> input = values.AsSpan(1, count);
+        for (int i = 0; i < input.Length; i++)
+            input[i] = (ushort)random.Next(ushort.MaxValue + 1);
+
+        ushort[] expected = input.ToArray();
+        Array.Sort(expected);
+        Sortz.Sort(input);
+
+        Assert.Equal((ushort)0x1234, values[0]);
+        Assert.Equal((ushort)0x5678, values[^1]);
+        Assert.Equal(expected, input.ToArray());
+    }
+
+    [Theory]
     [InlineData(257)]
     [InlineData(1024)]
     [InlineData(2047)]

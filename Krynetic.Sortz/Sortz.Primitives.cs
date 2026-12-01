@@ -308,11 +308,28 @@ public static partial class Sortz
 
             int offset = 0;
             ref ushort output = ref MemoryMarshal.GetReference(values);
+#if NET10_0_OR_GREATER
+            var laneKeys = Vector512.Create((ushort)0, 1, 2, 3, 4, 5, 6, 7,
+                8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                24, 25, 26, 27, 28, 29, 30, 31);
+#endif
             for (int bucket = 0; bucket < Size; bucket += Vector512<ushort>.Count)
             {
                 var frequencies = Vector512.LoadUnsafe(ref histogram, (nuint)bucket);
                 uint occupied = ~(uint)Vector512.ExtractMostSignificantBits(
                     Vector512.Equals(frequencies, Vector512<ushort>.Zero));
+#if NET10_0_OR_GREATER
+                if (Avx512Vbmi2.IsSupported && occupied != 0 && offset <= values.Length - Vector512<ushort>.Count &&
+                    !Vector512.GreaterThanAny(frequencies, Vector512.Create((ushort)1)))
+                {
+                    // Subsequent buckets replace the unused lanes of this store.
+                    var keys = laneKeys + Vector512.Create((ushort)bucket);
+                    var mask = ~Vector512.Equals(frequencies, Vector512<ushort>.Zero);
+                    Avx512Vbmi2.Compress(Vector512<ushort>.Zero, mask, keys).StoreUnsafe(ref output, (nuint)offset);
+                    offset += BitOperations.PopCount(occupied);
+                    continue;
+                }
+#endif
                 while (occupied != 0)
                 {
                     int key = bucket + BitOperations.TrailingZeroCount(occupied);
