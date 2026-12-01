@@ -526,46 +526,46 @@ public static partial class Sortz
         }
     }
 
-    // Compare IEEE half encodings in unsigned sortable order. Any NaN
-    // encountered in a SIMD block falls back to the exact existing sorter.
     private static bool TryOrderedHalf(Span<Half> values)
     {
-        if (!Avx512BW.IsSupported || values.Length is < 33 or > 256)
+        if (!Avx512BW.IsSupported || values.Length < 33)
             return TryOrdered(values, Comparer<Half>.Default);
 
         ref Half data = ref MemoryMarshal.GetReference(values);
         int length = values.Length;
         bool descending = data.CompareTo(Unsafe.Add(ref data, length - 1)) > 0;
-        int i = 1;
-        for (; i < 5; i++)
+        for (int i = 1; i < 5; i++)
         {
-            int c = Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i));
-            if (descending ? c < 0 : c > 0) return false;
+            int comparison = Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i));
+            if (descending ? comparison < 0 : comparison > 0) return false;
         }
 
         ref ushort bits = ref Unsafe.As<Half, ushort>(ref data);
-        var sign = Vector512.Create((ushort)0x8000);
-        var magnitude = Vector512.Create((ushort)0x7fff);
-        var infinity = Vector512.Create((ushort)0x7c00);
-        for (; i <= length - 32; i += 32)
+        int last = length - Vector512<ushort>.Count - 1;
+        for (int offset = 0; ; offset = Math.Min(offset + Vector512<ushort>.Count, last))
         {
-            var a = Vector512.LoadUnsafe(ref bits, (nuint)(i - 1));
-            var b = Vector512.LoadUnsafe(ref bits, (nuint)i);
-            if (Vector512.GreaterThanAny(a & magnitude, infinity) ||
-                Vector512.GreaterThanAny(b & magnitude, infinity)) return false;
-            a ^= (a.AsInt16() >> 15).AsUInt16() | sign;
-            b ^= (b.AsInt16() >> 15).AsUInt16() | sign;
-            if (descending ? Vector512.LessThanAny(a, b) : Vector512.GreaterThanAny(a, b))
+            var left = HalfComparisonKeys(Vector512.LoadUnsafe(ref bits, (nuint)offset));
+            var right = HalfComparisonKeys(Vector512.LoadUnsafe(ref bits, (nuint)(offset + 1)));
+            if (descending ? Vector512.LessThanAny(left, right) : Vector512.GreaterThanAny(left, right))
                 return false;
+
+            if (offset == last) break;
         }
 
-        for (; i < length; i++)
-        {
-            int c = Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i));
-            if (descending ? c < 0 : c > 0) return false;
-        }
         if (descending) values.Reverse();
         return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<ushort> HalfComparisonKeys(Vector512<ushort> bits)
+    {
+        var sign = Vector512.Create((ushort)0x8000);
+        var magnitude = bits & Vector512.Create((ushort)0x7fff);
+        var keys = bits ^ ((bits.AsInt16() >> 15).AsUInt16() | sign);
+        // CompareTo treats all NaNs as equal and orders them first. Both
+        // signs of zero also compare equal. The input bits stay untouched.
+        keys = Vector512.ConditionalSelect(Vector512.Equals(magnitude, Vector512<ushort>.Zero), sign, keys);
+        return Vector512.AndNot(keys, Vector512.GreaterThan(magnitude, Vector512.Create((ushort)0x7c00)));
     }
 
     private static void SortHalf(Span<Half> values)
