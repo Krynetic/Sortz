@@ -521,11 +521,10 @@ public static partial class Sortz
             return;
         }
 
-        // The 1,024-element network performs many compare-exchange stages.
-        // Three compact radix passes reduce it to linear scatter work.
+        // Compare byte-wise radix against the wide-digit path at 1,024 elements.
         if (Vector512.IsHardwareAccelerated && count == 1024)
         {
-            SortInt32CompactRadix(values);
+            SortInt32Lsd(values);
             return;
         }
 
