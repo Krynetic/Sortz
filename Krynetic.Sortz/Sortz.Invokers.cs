@@ -45,6 +45,8 @@ public static partial class Sortz
     public static void Sort<T>(Span<T> values, int index, int count, IComparer<T>? comparer = null) =>
         Sort(values.Slice(index, count), comparer);
 
+    // ----
+
     /// <summary>
     /// Sorts the elements of the specified array in place.
     /// </summary>
@@ -108,6 +110,8 @@ public static partial class Sortz
         Sort(array.AsSpan(start), comparer);
     }
 
+    // ----
+
     /// <summary>
     /// Sorts the elements of the specified list in place using highly optimized
     /// sorting algorithms specialized for the element type.
@@ -169,6 +173,8 @@ public static partial class Sortz
         Sort(CollectionsMarshal.AsSpan(list).Slice(start), comparer);
     }
 
+    // ----
+
     /// <summary>
     /// Sorts the elements of the specified memory region in place.
     /// </summary>
@@ -220,6 +226,8 @@ public static partial class Sortz
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Sort<T>(Memory<T> memory, int start, IComparer<T>? comparer = null) =>
         Sort(memory.Slice(start), comparer);
+
+    // ----
 
     /// <summary>
     /// Sorts the elements of the specified array segment in place,
@@ -275,6 +283,8 @@ public static partial class Sortz
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void Sort<T>(ArraySegment<T> segment, int start, IComparer<T>? comparer = null) =>
         Sort(segment.AsSpan().Slice(start), comparer);
+
+    // ----
 
     /// <summary>
     /// Sorts the elements of the memory region exposed by the specified
