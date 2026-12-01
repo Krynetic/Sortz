@@ -142,7 +142,7 @@ public static partial class Sortz
     {
         int length = values.Length;
         int disorder = 0;
-        for (int i = 1; i <= 8; i++)
+        for (int i = 1; i <= 6; i++)
             if (ComparableReference(values[i]).CompareTo(values[i - 1]) < 0 && ++disorder > 2)
                 return false;
 
