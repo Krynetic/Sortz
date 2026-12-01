@@ -691,16 +691,8 @@ public static partial class Sortz
         }
 
         ref ulong words = ref Unsafe.As<Int128, ulong>(ref data);
-        if (descending)
-        {
-            for (; i <= length - 4; i += 4)
-                if (WideInversionMask(ref words, i - 1, true, true) != 0) return false;
-        }
-        else
-        {
-            for (; i <= length - 4; i += 4)
-                if (WideInversionMask(ref words, i - 1, true, false) != 0) return false;
-        }
+        if (!IsOrderedWideBlocks(ref words, ref i, length, signed: true, descending))
+            return false;
 
         for (; i < length; i++)
         {
@@ -729,16 +721,8 @@ public static partial class Sortz
         }
 
         ref ulong words = ref Unsafe.As<UInt128, ulong>(ref data);
-        if (descending)
-        {
-            for (; i <= length - 4; i += 4)
-                if (WideInversionMask(ref words, i - 1, false, true) != 0) return false;
-        }
-        else
-        {
-            for (; i <= length - 4; i += 4)
-                if (WideInversionMask(ref words, i - 1, false, false) != 0) return false;
-        }
+        if (!IsOrderedWideBlocks(ref words, ref i, length, signed: false, descending))
+            return false;
 
         for (; i < length; i++)
         {
@@ -747,6 +731,36 @@ public static partial class Sortz
         }
 
         if (descending) ReverseWide(values);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsOrderedWideBlocks(ref ulong words, ref int index, int length, bool signed, bool descending)
+    {
+        const ulong HighLanes = 0xaa;
+        for (; index <= length - 8; index += 8)
+        {
+            nuint offset = (nuint)(index - 1) * 2;
+            var a = Vector512.LoadUnsafe(ref words, offset);
+            var b = Vector512.LoadUnsafe(ref words, offset + 2);
+            var c = Vector512.LoadUnsafe(ref words, offset + 8);
+            var d = Vector512.LoadUnsafe(ref words, offset + 10);
+            if (descending) (a, b, c, d) = (b, a, d, c);
+
+            var strictlyOrdered = signed
+                ? (Vector512.LessThan(a.AsInt64(), b.AsInt64()) & Vector512.LessThan(c.AsInt64(), d.AsInt64())).AsUInt64()
+                : Vector512.LessThan(a, b) & Vector512.LessThan(c, d);
+            if ((Vector512.ExtractMostSignificantBits(strictlyOrdered) & HighLanes) == HighLanes)
+                continue;
+
+            // Equal high words need a comparison of the low words. Continue
+            // with the exact check to avoid repeating the fast probe on ties.
+            break;
+        }
+        for (; index <= length - 4; index += 4)
+            if (WideInversionMask(ref words, index - 1, signed, descending) != 0)
+                return false;
+
         return true;
     }
 
