@@ -679,6 +679,21 @@ public static partial class Sortz
         ref int input = ref MemoryMarshal.GetReference(source);
         ref int output = ref MemoryMarshal.GetReference(target);
         ref ushort offsets = ref MemoryMarshal.GetReference(histogram);
+        for (int i = 0; i < source.Length; i++)
+        {
+            int value = Unsafe.Add(ref input, i);
+            int bucket = (int)((((uint)value >> shift) & mask) ^ sign);
+            ref ushort position = ref Unsafe.Add(ref offsets, bucket);
+            int index = position;
+            position = (ushort)(index + 1);
+            Unsafe.Add(ref output, index) = value;
+        }
+    }    private static void ScatterCompact(ReadOnlySpan<int> source, Span<int> target,
+        Span<ushort> histogram, int shift, uint mask, uint sign)
+    {
+        ref int input = ref MemoryMarshal.GetReference(source);
+        ref int output = ref MemoryMarshal.GetReference(target);
+        ref ushort offsets = ref MemoryMarshal.GetReference(histogram);
         int i = 0, length = source.Length;
         for (; i <= length - 4; i += 4)
         {
@@ -880,6 +895,19 @@ public static partial class Sortz
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void ScatterInt32(ReadOnlySpan<int> source, Span<int> target,
+        Span<int> histogram, int shift, uint sign)
+    {
+        ref int input = ref MemoryMarshal.GetReference(source);
+        ref int output = ref MemoryMarshal.GetReference(target);
+        ref int offsets = ref MemoryMarshal.GetReference(histogram);
+        for (int i = 0; i < source.Length; i++)
+        {
+            int value = Unsafe.Add(ref input, i);
+            int bucket = (int)((((uint)value >> shift) & 255) ^ sign);
+            int position = Unsafe.Add(ref offsets, bucket)++;
+            Unsafe.Add(ref output, position) = value;
+        }
+    }    private static void ScatterInt32(ReadOnlySpan<int> source, Span<int> target,
         Span<int> histogram, int shift, uint sign)
     {
         ref int input = ref MemoryMarshal.GetReference(source);
