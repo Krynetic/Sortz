@@ -21,6 +21,36 @@ public sealed class FloatingKeyRotationTests
 
     [Theory]
     [InlineData(33)]
+    [InlineData(257)]
+    [InlineData(1025)]
+    public void HalfOrderedRunsWithNaNsAndSignedZeros(int length)
+    {
+        ushort[] patterns = [0x7c01, 0xffff, 0xfc00, 0xbc00, 0,
+            0x8000, 0, 0x0001, 0x3c00, 0x7c00];
+        Half[] ordered = Enumerable.Range(0, length)
+            .Select(i => BitConverter.UInt16BitsToHalf(patterns[i * patterns.Length / length]))
+            .ToArray();
+
+        foreach (bool descending in new[] { false, true })
+        foreach (bool disruptTail in new[] { false, true })
+        {
+            var values = (Half[])ordered.Clone();
+            if (descending) Array.Reverse(values);
+            if (disruptTail)
+                values[^2] = BitConverter.UInt16BitsToHalf(descending ? (ushort)0x7c00 : (ushort)0xfc00);
+
+            var expectedBits = values.Select(BitConverter.HalfToUInt16Bits).Order().ToArray();
+            Sortz.Sort(values.AsSpan());
+
+            for (int i = 1; i < length; i++)
+                Assert.True(values[i - 1].CompareTo(values[i]) <= 0);
+
+            Assert.Equal(expectedBits, values.Select(BitConverter.HalfToUInt16Bits).Order());
+        }
+    }
+
+    [Theory]
+    [InlineData(33)]
     [InlineData(128)]
     [InlineData(1025)]
     [InlineData(10000)]

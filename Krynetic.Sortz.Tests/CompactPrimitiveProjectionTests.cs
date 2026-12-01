@@ -34,6 +34,54 @@ public sealed class CompactPrimitiveProjectionTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WideOrderedProbeChecksTiedHighWords(bool descending)
+    {
+        UInt128[] values = Enumerable.Range(0, 37)
+            .Select(i => ((UInt128)(ulong.MaxValue - 7 + (ulong)(i / 5)) << 64)
+                         | (1UL << 63) | (uint)i)
+            .ToArray();
+        (values[20], values[21]) = (values[21], values[20]);
+        Int128[] signed = values.Select(value => unchecked((Int128)value)).ToArray();
+        if (descending)
+        {
+            Array.Reverse(values);
+            Array.Reverse(signed);
+        }
+
+        UInt128[] unsignedExpected = values.Order().ToArray();
+        Int128[] signedExpected = signed.Order().ToArray();
+        Sortz.Sort(values.AsSpan());
+        Sortz.Sort(signed.AsSpan());
+        Assert.Equal(unsignedExpected, values);
+        Assert.Equal(signedExpected, signed);
+    }
+
+    [Theory]
+    [InlineData(8192)]
+    [InlineData(10001)]
+    [InlineData(16384)]
+    public void UInt16HistogramKeepsWritesInsideTheSpan(int count)
+    {
+        var random = new Random(count);
+        ushort[] values = new ushort[count + 2];
+        values[0] = 0x1234;
+        values[^1] = 0x5678;
+        Span<ushort> input = values.AsSpan(1, count);
+        for (int i = 0; i < input.Length; i++)
+            input[i] = (ushort)random.Next(ushort.MaxValue + 1);
+
+        ushort[] expected = input.ToArray();
+        Array.Sort(expected);
+        Sortz.Sort(input);
+
+        Assert.Equal((ushort)0x1234, values[0]);
+        Assert.Equal((ushort)0x5678, values[^1]);
+        Assert.Equal(expected, input.ToArray());
+    }
+
+    [Theory]
     [InlineData(257)]
     [InlineData(1024)]
     [InlineData(2047)]

@@ -233,6 +233,18 @@ public static partial class Sortz
             return;
         }
 
+        if (Avx512BW.IsSupported && length is >= 8192 and <= 16384)
+        {
+            // Uniform low bytes can be emitted directly by the two-digit sorter.
+            var lowBytes = Vector512.LoadUnsafe(ref MemoryMarshal.GetReference(values))
+                & Vector512.Create((ushort)0xff);
+            if (!Vector512.EqualsAll(lowBytes, Vector512.Create((ushort)(values[0] & 0xff))))
+            {
+                SortUInt16Histogram(values);
+                return;
+            }
+        }
+
         Span<int> counts = stackalloc int[512];
         counts.Clear();
         ref int h = ref MemoryMarshal.GetReference(counts);
@@ -280,6 +292,56 @@ public static partial class Sortz
             }
         }
         finally { if (rented is not null) ArrayPool<ushort>.Shared.Return(rented); }
+    }
+
+    private static void SortUInt16Histogram(Span<ushort> values)
+    {
+        const int Size = 1 << 16;
+        ushort[] rented = ArrayPool<ushort>.Shared.Rent(Size);
+        try
+        {
+            Span<ushort> counts = rented.AsSpan(0, Size);
+            counts.Clear();
+            ref ushort histogram = ref MemoryMarshal.GetReference(counts);
+            foreach (ushort value in values)
+                Unsafe.Add(ref histogram, value)++;
+
+            int offset = 0;
+            ref ushort output = ref MemoryMarshal.GetReference(values);
+#if NET10_0_OR_GREATER
+            var laneKeys = Vector512.Create((ushort)0, 1, 2, 3, 4, 5, 6, 7,
+                8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                24, 25, 26, 27, 28, 29, 30, 31);
+#endif
+            for (int bucket = 0; bucket < Size; bucket += Vector512<ushort>.Count)
+            {
+                var frequencies = Vector512.LoadUnsafe(ref histogram, (nuint)bucket);
+                uint occupied = ~(uint)Vector512.ExtractMostSignificantBits(
+                    Vector512.Equals(frequencies, Vector512<ushort>.Zero));
+#if NET10_0_OR_GREATER
+                if (Avx512Vbmi2.IsSupported && occupied != 0 && offset <= values.Length - Vector512<ushort>.Count &&
+                    !Vector512.GreaterThanAny(frequencies, Vector512.Create((ushort)1)))
+                {
+                    // Subsequent buckets replace the unused lanes of this store.
+                    var keys = laneKeys + Vector512.Create((ushort)bucket);
+                    var mask = ~Vector512.Equals(frequencies, Vector512<ushort>.Zero);
+                    Avx512Vbmi2.Compress(Vector512<ushort>.Zero, mask, keys).StoreUnsafe(ref output, (nuint)offset);
+                    offset += BitOperations.PopCount(occupied);
+                    continue;
+                }
+#endif
+                while (occupied != 0)
+                {
+                    int key = bucket + BitOperations.TrailingZeroCount(occupied);
+                    int frequency = Unsafe.Add(ref histogram, key);
+                    if (frequency == 1) Unsafe.Add(ref output, offset) = (ushort)key;
+                    else values.Slice(offset, frequency).Fill((ushort)key);
+                    offset += frequency;
+                    occupied &= occupied - 1;
+                }
+            }
+        }
+        finally { ArrayPool<ushort>.Shared.Return(rented); }
     }
 
     private static void SortUInt32(Span<uint> values)
@@ -526,46 +588,46 @@ public static partial class Sortz
         }
     }
 
-    // Compare IEEE half encodings in unsigned sortable order. Any NaN
-    // encountered in a SIMD block falls back to the exact existing sorter.
     private static bool TryOrderedHalf(Span<Half> values)
     {
-        if (!Avx512BW.IsSupported || values.Length is < 33 or > 256)
+        if (!Avx512BW.IsSupported || values.Length < 33)
             return TryOrdered(values, Comparer<Half>.Default);
 
         ref Half data = ref MemoryMarshal.GetReference(values);
         int length = values.Length;
         bool descending = data.CompareTo(Unsafe.Add(ref data, length - 1)) > 0;
-        int i = 1;
-        for (; i < 5; i++)
+        for (int i = 1; i < 5; i++)
         {
-            int c = Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i));
-            if (descending ? c < 0 : c > 0) return false;
+            int comparison = Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i));
+            if (descending ? comparison < 0 : comparison > 0) return false;
         }
 
         ref ushort bits = ref Unsafe.As<Half, ushort>(ref data);
-        var sign = Vector512.Create((ushort)0x8000);
-        var magnitude = Vector512.Create((ushort)0x7fff);
-        var infinity = Vector512.Create((ushort)0x7c00);
-        for (; i <= length - 32; i += 32)
+        int last = length - Vector512<ushort>.Count - 1;
+        for (int offset = 0; ; offset = Math.Min(offset + Vector512<ushort>.Count, last))
         {
-            var a = Vector512.LoadUnsafe(ref bits, (nuint)(i - 1));
-            var b = Vector512.LoadUnsafe(ref bits, (nuint)i);
-            if (Vector512.GreaterThanAny(a & magnitude, infinity) ||
-                Vector512.GreaterThanAny(b & magnitude, infinity)) return false;
-            a ^= (a.AsInt16() >> 15).AsUInt16() | sign;
-            b ^= (b.AsInt16() >> 15).AsUInt16() | sign;
-            if (descending ? Vector512.LessThanAny(a, b) : Vector512.GreaterThanAny(a, b))
+            var left = HalfComparisonKeys(Vector512.LoadUnsafe(ref bits, (nuint)offset));
+            var right = HalfComparisonKeys(Vector512.LoadUnsafe(ref bits, (nuint)(offset + 1)));
+            if (descending ? Vector512.LessThanAny(left, right) : Vector512.GreaterThanAny(left, right))
                 return false;
+
+            if (offset == last) break;
         }
 
-        for (; i < length; i++)
-        {
-            int c = Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i));
-            if (descending ? c < 0 : c > 0) return false;
-        }
         if (descending) values.Reverse();
         return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<ushort> HalfComparisonKeys(Vector512<ushort> bits)
+    {
+        var sign = Vector512.Create((ushort)0x8000);
+        var magnitude = bits & Vector512.Create((ushort)0x7fff);
+        var keys = bits ^ ((bits.AsInt16() >> 15).AsUInt16() | sign);
+        // CompareTo treats all NaNs as equal and orders them first. Both
+        // signs of zero also compare equal. The input bits stay untouched.
+        keys = Vector512.ConditionalSelect(Vector512.Equals(magnitude, Vector512<ushort>.Zero), sign, keys);
+        return Vector512.AndNot(keys, Vector512.GreaterThan(magnitude, Vector512.Create((ushort)0x7c00)));
     }
 
     private static void SortHalf(Span<Half> values)
@@ -691,16 +753,8 @@ public static partial class Sortz
         }
 
         ref ulong words = ref Unsafe.As<Int128, ulong>(ref data);
-        if (descending)
-        {
-            for (; i <= length - 4; i += 4)
-                if (WideInversionMask(ref words, i - 1, true, true) != 0) return false;
-        }
-        else
-        {
-            for (; i <= length - 4; i += 4)
-                if (WideInversionMask(ref words, i - 1, true, false) != 0) return false;
-        }
+        if (!IsOrderedWideBlocks(ref words, ref i, length, signed: true, descending))
+            return false;
 
         for (; i < length; i++)
         {
@@ -729,16 +783,8 @@ public static partial class Sortz
         }
 
         ref ulong words = ref Unsafe.As<UInt128, ulong>(ref data);
-        if (descending)
-        {
-            for (; i <= length - 4; i += 4)
-                if (WideInversionMask(ref words, i - 1, false, true) != 0) return false;
-        }
-        else
-        {
-            for (; i <= length - 4; i += 4)
-                if (WideInversionMask(ref words, i - 1, false, false) != 0) return false;
-        }
+        if (!IsOrderedWideBlocks(ref words, ref i, length, signed: false, descending))
+            return false;
 
         for (; i < length; i++)
         {
@@ -747,6 +793,36 @@ public static partial class Sortz
         }
 
         if (descending) ReverseWide(values);
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsOrderedWideBlocks(ref ulong words, ref int index, int length, bool signed, bool descending)
+    {
+        const ulong HighLanes = 0xaa;
+        for (; index <= length - 8; index += 8)
+        {
+            nuint offset = (nuint)(index - 1) * 2;
+            var a = Vector512.LoadUnsafe(ref words, offset);
+            var b = Vector512.LoadUnsafe(ref words, offset + 2);
+            var c = Vector512.LoadUnsafe(ref words, offset + 8);
+            var d = Vector512.LoadUnsafe(ref words, offset + 10);
+            if (descending) (a, b, c, d) = (b, a, d, c);
+
+            var strictlyOrdered = signed
+                ? (Vector512.LessThan(a.AsInt64(), b.AsInt64()) & Vector512.LessThan(c.AsInt64(), d.AsInt64())).AsUInt64()
+                : Vector512.LessThan(a, b) & Vector512.LessThan(c, d);
+            if ((Vector512.ExtractMostSignificantBits(strictlyOrdered) & HighLanes) == HighLanes)
+                continue;
+
+            // Equal high words need a comparison of the low words. Continue
+            // with the exact check to avoid repeating the fast probe on ties.
+            break;
+        }
+        for (; index <= length - 4; index += 4)
+            if (WideInversionMask(ref words, index - 1, signed, descending) != 0)
+                return false;
+
         return true;
     }
 

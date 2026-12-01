@@ -21,6 +21,22 @@ public static partial class Sortz
 
         bool descending = data.CompareTo(Unsafe.Add(ref data, length - 1)) > 0;
         int i = 1;
+        if (typeof(T) == typeof(int) && Vector512.IsHardwareAccelerated &&
+            length > Vector512<int>.Count && length < 256)
+        {
+            var left = Vector512.LoadUnsafe(ref data);
+            var right = Vector512.LoadUnsafe(ref data, 1);
+            if (!(descending ? Vector512.GreaterThanOrEqualAll(left, right) : Vector512.LessThanOrEqualAll(left, right)))
+                return false;
+
+            int next = Vector512<int>.Count + 1;
+            bool ordered = descending
+                ? IsOrderedVector512<T, DescendingOrder>(ref data, next, length)
+                : IsOrderedVector512<T, AscendingOrder>(ref data, next, length);
+            if (ordered && descending && reverseDescending)
+                ReverseNumeric32(MemoryMarshal.Cast<T, uint>(values));
+            return ordered;
+        }
         // Reject disorder quickly without setting up vectors on random inputs.
         for (; i < Math.Min(length, 5); i++)
         {
@@ -30,22 +46,21 @@ public static partial class Sortz
 
         if (Vector512.IsHardwareAccelerated && Vector512<T>.IsSupported)
         {
-            if (typeof(T) == typeof(int) && descending && length > Vector512<T>.Count)
+            if (length >= 256)
             {
-                int descendingWidth = Vector512<T>.Count;
-                for (; i <= length - descendingWidth; i += descendingWidth)
-                    if (!Vector512.GreaterThanOrEqualAll(
-                        Vector512.LoadUnsafe(ref data, (nuint)(i - 1)),
-                        Vector512.LoadUnsafe(ref data, (nuint)i))) return false;
-                if (i < length && length > descendingWidth)
+                bool ordered = descending
+                    ? IsOrderedVector512<T, DescendingOrder>(ref data, i, length)
+                    : IsOrderedVector512<T, AscendingOrder>(ref data, i, length);
+                if (ordered && descending && reverseDescending)
                 {
-                    if (!Vector512.GreaterThanOrEqualAll(
-                        Vector512.LoadUnsafe(ref data, (nuint)(length - descendingWidth - 1)),
-                        Vector512.LoadUnsafe(ref data, (nuint)(length - descendingWidth)))) return false;
-                    i = length;
+                    if (Unsafe.SizeOf<T>() == sizeof(ulong))
+                        ReverseNumeric64(MemoryMarshal.Cast<T, ulong>(values));
+                    else if (typeof(T) == typeof(uint) || typeof(T) == typeof(int))
+                        ReverseNumeric32(MemoryMarshal.Cast<T, uint>(values));
+                    else
+                        values.Reverse();
                 }
-                if (reverseDescending) values.Reverse();
-                return true;
+                return ordered;
             }
             int width = Vector512<T>.Count;
             // Check the final overlapping vector rather than a scalar tail.
@@ -97,6 +112,78 @@ public static partial class Sortz
 
         if (descending && reverseDescending) values.Reverse();
         return true;
+    }
+
+    private static void ReverseNumeric32(Span<uint> values)
+    {
+        const int Width = 16;
+        var indices = Vector512.Create(15u, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+        ref uint data = ref MemoryMarshal.GetReference(values);
+        int left = 0, right = values.Length;
+        while (right - left >= 2 * Width)
+        {
+            right -= Width;
+            var lower = Vector512.LoadUnsafe(ref data, (nuint)left);
+            var upper = Vector512.LoadUnsafe(ref data, (nuint)right);
+            Vector512.Shuffle(upper, indices).StoreUnsafe(ref data, (nuint)left);
+            Vector512.Shuffle(lower, indices).StoreUnsafe(ref data, (nuint)right);
+            left += Width;
+        }
+        values[left..right].Reverse();
+    }
+
+    private static void ReverseNumeric64(Span<ulong> values)
+    {
+        const int Width = 8;
+        var indices = Vector512.Create(7UL, 6, 5, 4, 3, 2, 1, 0);
+        ref ulong data = ref MemoryMarshal.GetReference(values);
+        int left = 0, right = values.Length;
+        while (right - left >= 2 * Width)
+        {
+            right -= Width;
+            var lower = Vector512.LoadUnsafe(ref data, (nuint)left);
+            var upper = Vector512.LoadUnsafe(ref data, (nuint)right);
+            Vector512.Shuffle(upper, indices).StoreUnsafe(ref data, (nuint)left);
+            Vector512.Shuffle(lower, indices).StoreUnsafe(ref data, (nuint)right);
+            left += Width;
+        }
+        values[left..right].Reverse();
+    }
+
+    private readonly struct AscendingOrder;
+    private readonly struct DescendingOrder;
+
+    private static bool IsOrderedVector512<T, TOrder>(ref T data, int index, int length)
+        where T : unmanaged
+    {
+        int width = Vector512<T>.Count;
+        int offset = index - 1;
+        int last = length - width - 1;
+        for (; offset <= last - 3 * width; offset += 4 * width)
+        {
+            var ordered = OrderedVector512<T, TOrder>(ref data, offset)
+                & OrderedVector512<T, TOrder>(ref data, offset + width)
+                & OrderedVector512<T, TOrder>(ref data, offset + 2 * width)
+                & OrderedVector512<T, TOrder>(ref data, offset + 3 * width);
+            if (!Vector512.EqualsAll(ordered.AsByte(), Vector512.Create(byte.MaxValue)))
+                return false;
+        }
+        for (; offset < last; offset += width)
+            if (!Vector512.EqualsAll(OrderedVector512<T, TOrder>(ref data, offset).AsByte(), Vector512.Create(byte.MaxValue)))
+                return false;
+
+        return Vector512.EqualsAll(OrderedVector512<T, TOrder>(ref data, last).AsByte(), Vector512.Create(byte.MaxValue));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<T> OrderedVector512<T, TOrder>(ref T data, int offset)
+        where T : unmanaged
+    {
+        var left = Vector512.LoadUnsafe(ref data, (nuint)offset);
+        var right = Vector512.LoadUnsafe(ref data, (nuint)(offset + 1));
+        return typeof(TOrder) == typeof(DescendingOrder)
+            ? Vector512.GreaterThanOrEqual(left, right)
+            : Vector512.LessThanOrEqual(left, right);
     }
 
     // Ordinal strings do not need an interface comparer call per adjacent pair.
