@@ -521,13 +521,6 @@ public static partial class Sortz
             return;
         }
 
-        // Compare byte-wise radix against the wide-digit path at 1,024 elements.
-        if (Vector512.IsHardwareAccelerated && count == 1024)
-        {
-            SortInt32Lsd(values);
-            return;
-        }
-
         if (Vector512.IsHardwareAccelerated && count <= 1024)
         {
             SimdSort.SortInt32(values);
