@@ -21,6 +21,22 @@ public static partial class Sortz
 
         bool descending = data.CompareTo(Unsafe.Add(ref data, length - 1)) > 0;
         int i = 1;
+        if (typeof(T) == typeof(int) && Vector512.IsHardwareAccelerated &&
+            length > Vector512<int>.Count && length < 256)
+        {
+            var left = Vector512.LoadUnsafe(ref data);
+            var right = Vector512.LoadUnsafe(ref data, 1);
+            if (!(descending ? Vector512.GreaterThanOrEqualAll(left, right) : Vector512.LessThanOrEqualAll(left, right)))
+                return false;
+
+            int next = Vector512<int>.Count + 1;
+            bool ordered = descending
+                ? IsOrderedVector512<T, DescendingOrder>(ref data, next, length)
+                : IsOrderedVector512<T, AscendingOrder>(ref data, next, length);
+            if (ordered && descending && reverseDescending)
+                ReverseNumeric32(MemoryMarshal.Cast<T, uint>(values));
+            return ordered;
+        }
         // Reject disorder quickly without setting up vectors on random inputs.
         for (; i < Math.Min(length, 5); i++)
         {
@@ -30,7 +46,7 @@ public static partial class Sortz
 
         if (Vector512.IsHardwareAccelerated && Vector512<T>.IsSupported)
         {
-            if (length >= 256 || (typeof(T) == typeof(int) && length > Vector512<T>.Count))
+            if (length >= 256)
             {
                 bool ordered = descending
                     ? IsOrderedVector512<T, DescendingOrder>(ref data, i, length)
