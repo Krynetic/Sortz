@@ -30,7 +30,7 @@ public static partial class Sortz
 
         if (Vector512.IsHardwareAccelerated && Vector512<T>.IsSupported)
         {
-            if (length >= 256)
+            if (length >= 256 || (typeof(T) == typeof(int) && length > Vector512<T>.Count))
             {
                 bool ordered = descending
                     ? IsOrderedVector512<T, DescendingOrder>(ref data, i, length)
@@ -39,27 +39,12 @@ public static partial class Sortz
                 {
                     if (Unsafe.SizeOf<T>() == sizeof(ulong))
                         ReverseNumeric64(MemoryMarshal.Cast<T, ulong>(values));
+                    else if (typeof(T) == typeof(uint) || typeof(T) == typeof(int))
+                        ReverseNumeric32(MemoryMarshal.Cast<T, uint>(values));
                     else
                         values.Reverse();
                 }
                 return ordered;
-            }
-            if (typeof(T) == typeof(int) && descending && length > Vector512<T>.Count)
-            {
-                int descendingWidth = Vector512<T>.Count;
-                for (; i <= length - descendingWidth; i += descendingWidth)
-                    if (!Vector512.GreaterThanOrEqualAll(
-                        Vector512.LoadUnsafe(ref data, (nuint)(i - 1)),
-                        Vector512.LoadUnsafe(ref data, (nuint)i))) return false;
-                if (i < length && length > descendingWidth)
-                {
-                    if (!Vector512.GreaterThanOrEqualAll(
-                        Vector512.LoadUnsafe(ref data, (nuint)(length - descendingWidth - 1)),
-                        Vector512.LoadUnsafe(ref data, (nuint)(length - descendingWidth)))) return false;
-                    i = length;
-                }
-                if (reverseDescending) values.Reverse();
-                return true;
             }
             int width = Vector512<T>.Count;
             // Check the final overlapping vector rather than a scalar tail.
@@ -111,6 +96,24 @@ public static partial class Sortz
 
         if (descending && reverseDescending) values.Reverse();
         return true;
+    }
+
+    private static void ReverseNumeric32(Span<uint> values)
+    {
+        const int Width = 16;
+        var indices = Vector512.Create(15u, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+        ref uint data = ref MemoryMarshal.GetReference(values);
+        int left = 0, right = values.Length;
+        while (right - left >= 2 * Width)
+        {
+            right -= Width;
+            var lower = Vector512.LoadUnsafe(ref data, (nuint)left);
+            var upper = Vector512.LoadUnsafe(ref data, (nuint)right);
+            Vector512.Shuffle(upper, indices).StoreUnsafe(ref data, (nuint)left);
+            Vector512.Shuffle(lower, indices).StoreUnsafe(ref data, (nuint)right);
+            left += Width;
+        }
+        values[left..right].Reverse();
     }
 
     private static void ReverseNumeric64(Span<ulong> values)
