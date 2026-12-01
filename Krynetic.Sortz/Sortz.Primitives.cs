@@ -1120,8 +1120,8 @@ public static partial class Sortz
     {
         if (TryOrdered(values, Comparer<decimal>.Default)) return;
         if (values.Length is >= 64 and <= 128 && TryRepairSmallDecimal(values)) return;
-        if (values.Length is > 1024 and <= 65536 && TryProjectedCompact(values, new DecimalComparer(), false)) return;
-        if (values.Length is > 1024 and <= 1048576 && TryProjected128(values, new DecimalComparer(), false)) return;
+        if (values.Length is >= 64 and <= 65536 && TryProjectedCompact(values, new DecimalComparer(), false)) return;
+        if (values.Length >= 64 && values.Length <= 1048576 && TryProjected128(values, new DecimalComparer(), false)) return;
         // Decimal is not a CLR primitive. Keep exact comparisons and avoid
         // virtual comparer dispatch; the original encoding of equal values is preserved.
         IntroSort(values, new DecimalComparer(), 2 * (BitOperations.Log2((uint)values.Length) + 1));
