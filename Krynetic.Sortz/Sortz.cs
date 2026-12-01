@@ -1582,7 +1582,6 @@ public static partial class Sortz
         return true;
     }
 
-
     private static void SortDouble(Span<double> values)
     {
         if (TryOrderedFloating(values))
