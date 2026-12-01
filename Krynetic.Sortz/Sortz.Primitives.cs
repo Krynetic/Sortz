@@ -219,12 +219,12 @@ public static partial class Sortz
     {
         int length = values.Length;
         if (length <= 32) { InsertionInteger(values); return; }
-        if (Avx512BW.IsSupported && length <= 64)
+        if (Avx512BW.IsSupported && length <= 1024)
         {
             PrimitiveSimdSort.SortUInt16(values);
             return;
         }
-        if (Vector512.IsHardwareAccelerated && length <= 64)
+        if (Vector512.IsHardwareAccelerated && length <= 1024)
         {
             Span<int> widened = stackalloc int[length];
             for (int i = 0; i < length; i++) widened[i] = values[i];
