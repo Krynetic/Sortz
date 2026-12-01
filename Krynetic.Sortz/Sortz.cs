@@ -142,8 +142,8 @@ public static partial class Sortz
     {
         int length = values.Length;
         int disorder = 0;
-        for (int i = 1; i <= 16; i++)
-            if (ComparableReference(values[i]).CompareTo(values[i - 1]) < 0 && ++disorder > 4)
+        for (int i = 1; i <= 8; i++)
+            if (ComparableReference(values[i]).CompareTo(values[i - 1]) < 0 && ++disorder > 2)
                 return false;
 
         if (length <= 128 && TryRepairReferenceEndpoints(values))
