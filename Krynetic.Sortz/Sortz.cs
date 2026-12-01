@@ -892,7 +892,27 @@ public static partial class Sortz
         ref int input = ref MemoryMarshal.GetReference(source);
         ref int output = ref MemoryMarshal.GetReference(target);
         ref int offsets = ref MemoryMarshal.GetReference(histogram);
-        for (int i = 0; i < source.Length; i++)
+        int i = 0, length = source.Length;
+        for (; i <= length - 4; i += 4)
+        {
+            int a = Unsafe.Add(ref input, i);
+            int b = Unsafe.Add(ref input, i + 1);
+            int c = Unsafe.Add(ref input, i + 2);
+            int d = Unsafe.Add(ref input, i + 3);
+            ref int pa = ref Unsafe.Add(ref offsets, (int)((((uint)a >> shift) & 255) ^ sign));
+            ref int pb = ref Unsafe.Add(ref offsets, (int)((((uint)b >> shift) & 255) ^ sign));
+            ref int pc = ref Unsafe.Add(ref offsets, (int)((((uint)c >> shift) & 255) ^ sign));
+            ref int pd = ref Unsafe.Add(ref offsets, (int)((((uint)d >> shift) & 255) ^ sign));
+            int ia = pa; pa = ia + 1;
+            int ib = pb; pb = ib + 1;
+            int ic = pc; pc = ic + 1;
+            int id = pd; pd = id + 1;
+            Unsafe.Add(ref output, ia) = a;
+            Unsafe.Add(ref output, ib) = b;
+            Unsafe.Add(ref output, ic) = c;
+            Unsafe.Add(ref output, id) = d;
+        }
+        for (; i < length; i++)
         {
             int value = Unsafe.Add(ref input, i);
             int bucket = (int)((((uint)value >> shift) & 255) ^ sign);
