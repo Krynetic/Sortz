@@ -347,6 +347,8 @@ public static partial class Sortz
     private static void SortUInt32(Span<uint> values)
     {
         if (TryOrderedInteger(values)) return;
+        if (values.Length >= 128 && Vector512.IsHardwareAccelerated && TrySortFewIntegerKeys(values)) return;
+        if (values.Length >= 1024 && Vector512.IsHardwareAccelerated && TryMergeBitonicIntegerRuns(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
             TryRepairSmallInteger(values)) return;
@@ -364,6 +366,8 @@ public static partial class Sortz
     private static void SortInt64(Span<long> values)
     {
         if (TryOrderedNumeric(values)) return;
+        if (values.Length >= 128 && Vector512.IsHardwareAccelerated && TrySortFewIntegerKeys(values)) return;
+        if (values.Length >= 1024 && Vector512.IsHardwareAccelerated && TryMergeBitonicIntegerRuns(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
             TryRepairSmallInteger(values)) return;
@@ -396,6 +400,8 @@ public static partial class Sortz
     private static void SortUnsigned64(Span<ulong> values)
     {
         if (TryOrderedInteger(values)) return;
+        if (values.Length >= 128 && Vector512.IsHardwareAccelerated && TrySortFewIntegerKeys(values)) return;
+        if (values.Length >= 1024 && Vector512.IsHardwareAccelerated && TryMergeBitonicIntegerRuns(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
             TryRepairSmallInteger(values)) return;
