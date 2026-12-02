@@ -489,6 +489,12 @@ public static partial class Sortz
         if (TryOrderedNumeric(values))
             return;
 
+        if (count >= 128 && Vector512.IsHardwareAccelerated && TrySortFewIntegerKeys(values))
+            return;
+
+        if (count >= 1024 && Vector512.IsHardwareAccelerated && TryMergeBitonicIntegerRuns(values))
+            return;
+
         if (count >= 256 && TrySparseRepair(values))
             return;
 
