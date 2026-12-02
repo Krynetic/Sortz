@@ -358,8 +358,17 @@ public static partial class Sortz
             SimdSort.SortUInt32_128(MemoryMarshal.Cast<uint, int>(values));
             return;
         }
+        bool wide = values.Length >= 524288;
+        if (wide && TrySortMsdRadix(values, 0))
+            return;
+
         XorKeys(values, 0x80000000u);
-        try { SortInt32Unordered(MemoryMarshal.Cast<uint, int>(values)); }
+        try
+        {
+            var signed = MemoryMarshal.Cast<uint, int>(values);
+            if (wide) SortInt32Wide(signed, tryMsd: false);
+            else SortInt32Unordered(signed);
+        }
         finally { XorKeys(values, 0x80000000u); }
     }
 
@@ -391,9 +400,17 @@ public static partial class Sortz
             finally { XorKeys(keys, 0x8000000000000000UL); }
             return;
         }
+        bool wide = values.Length >= 524288;
+        if (wide && TrySortMsdRadix(values, 0x8000000000000000UL))
+            return;
+
         var bits = MemoryMarshal.Cast<long, ulong>(values);
         XorKeys(bits, 0x8000000000000000UL);
-        try { SortPrimitiveUInt64(bits); }
+        try
+        {
+            if (wide) SortUInt64Wide(bits, tryMsd: false);
+            else SortPrimitiveUInt64(bits);
+        }
         finally { XorKeys(bits, 0x8000000000000000UL); }
     }
 

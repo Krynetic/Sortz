@@ -19,8 +19,12 @@ public sealed class MsdRadixTests
         Verify<ulong>(length, fixedLowByte, skewedBetweenSamples);
     }
 
+    [Fact]
+    public void SortsWideRadixBucketsWithAnOddTail() =>
+        Verify<long>(8_388_613, fixedLowByte: false, skewedBetweenSamples: false);
+
     private static void Verify<T>(int length, bool fixedLowByte, bool skewedBetweenSamples)
-        where T : unmanaged, IBinaryInteger<T>
+        where T : unmanaged, IBinaryInteger<T>, IMinMaxValue<T>
     {
         T sentinel = T.CreateTruncating(37);
         T[] values = new T[length + 2];
@@ -43,6 +47,11 @@ public sealed class MsdRadixTests
                     input[i] &= mask;
         }
 
+        if (!fixedLowByte)
+        {
+            input[0] = T.MaxValue;
+            input[^1] = T.MinValue;
+        }
         T[] expected = input.ToArray();
         Array.Sort(expected);
         Sortz.Sort(input);

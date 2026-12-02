@@ -735,9 +735,9 @@ public static partial class Sortz
         }
     }
 
-    private static void SortInt32Wide(Span<int> values)
+    private static void SortInt32Wide(Span<int> values, bool tryMsd = true)
     {
-        if (values.Length >= 524288 && TrySortMsdRadix(values, 0x80000000u))
+        if (tryMsd && values.Length >= 524288 && TrySortMsdRadix(values, 0x80000000u))
             return;
 
         int count = values.Length;
@@ -1962,9 +1962,9 @@ public static partial class Sortz
         }
     }
 
-    private static void SortUInt64Wide(Span<ulong> bits)
+    private static void SortUInt64Wide(Span<ulong> bits, bool tryMsd = true)
     {
-        if (bits.Length >= 524288 && TrySortMsdRadix(bits, 0))
+        if (tryMsd && bits.Length >= 524288 && TrySortMsdRadix(bits, 0))
             return;
 
         const int width = 11, stride = 2048;
