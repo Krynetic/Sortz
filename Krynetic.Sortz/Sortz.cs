@@ -533,7 +533,7 @@ public static partial class Sortz
             return;
         }
 
-        if (count is >= 4096 and <= 16384 && TryBucketInteger(values))
+        if (count is >= 4096 and <= 16384 && PreferHighDigitBuckets && TryBucketInteger(values))
             return;
 
         if (count is >= 4096 and <= 65535)

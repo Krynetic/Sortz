@@ -410,15 +410,31 @@ public static partial class Sortz
         SortPrimitiveUInt64(values);
     }
 
+    // The early scatter wins on AMD AVX-512. Xeon measurements favor the
+    // existing packed projection and LSD radix paths at these sizes.
+    private static readonly bool PreferHighDigitBuckets = DetectAmdAvx512();
+
+    private static bool DetectAmdAvx512()
+    {
+        if (!Avx512F.IsSupported)
+            return false;
+
+        var vendor = X86Base.CpuId(0, 0);
+        // CPUID returns "AuthenticAMD" in EBX, EDX, ECX order.
+        return vendor.Ebx == 0x68747541 && vendor.Edx == 0x69746e65 && vendor.Ecx == 0x444d4163;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SortPrimitiveUInt64(Span<ulong> values)
     {
-        if (values.Length is >= 4096 and <= 16384 && TryBucketInteger(values))
-            return;
-        if (values.Length is >= 4096 and <= 65536 &&
-            (TryProjectedCompact(values, Comparer<ulong>.Default, false) ||
-             (values.Length > 16384 && TryBucketInteger(values))))
-            return;
+        if (values.Length is >= 4096 and <= 65536)
+        {
+            bool bucketFirst = values.Length <= 16384 && PreferHighDigitBuckets;
+            if ((bucketFirst && TryBucketInteger(values)) ||
+                TryProjectedCompact(values, Comparer<ulong>.Default, false) ||
+                (!bucketFirst && TryBucketInteger(values)))
+                return;
+        }
         if (values.Length is > 65536 and <= 262144 && TryBucketInteger(values))
             return;
         SortUInt64(values);
@@ -842,7 +858,7 @@ public static partial class Sortz
         if (TryOrderedInt128(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
-        if (values.Length is >= 4096 and <= 16384 && TryBucketInteger(values)) return;
+        if (values.Length is >= 4096 and <= 16384 && PreferHighDigitBuckets && TryBucketInteger(values)) return;
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<Int128>.Default, true)) return;
         if (values.Length <= 1048576 && TryProjected128(values, Comparer<Int128>.Default, true)) return;
         var bits = MemoryMarshal.Cast<Int128, UInt128>(values);
@@ -859,7 +875,7 @@ public static partial class Sortz
             BitConverter.IsLittleEndian && TryRepairSmallWide(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
-        if (values.Length is >= 4096 and <= 16384 && TryBucketInteger(values)) return;
+        if (values.Length is >= 4096 and <= 16384 && PreferHighDigitBuckets && TryBucketInteger(values)) return;
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<UInt128>.Default, false)) return;
         if (values.Length <= 1048576 && TryProjected128(values, Comparer<UInt128>.Default, false)) return;
         SortRadix128(values);
