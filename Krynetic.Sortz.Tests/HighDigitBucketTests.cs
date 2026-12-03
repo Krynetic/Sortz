@@ -53,6 +53,31 @@ public sealed class HighDigitBucketTests
         CheckDescendingWide<UInt128>();
     }
 
+    [Fact]
+    public void DescendingVectorScanRestoresReversedEndsOnLateDisorder()
+    {
+        VerifyLateDisorder<ushort>();
+        VerifyLateDisorder<int>();
+        VerifyLateDisorder<long>();
+        VerifyLateDisorder<float>();
+        VerifyLateDisorder<double>();
+
+        static void VerifyLateDisorder<T>() where T : INumber<T>
+        {
+            foreach (int length in new[] { 1024, 1025 })
+            {
+                T[] values = Enumerable.Range(0, length).Select(i => T.CreateChecked(length - i)).ToArray();
+                (values[401], values[590]) = (values[590], values[401]);
+                T[] expected = (T[])values.Clone();
+                Array.Sort(expected);
+
+                Sortz.Sort(values.AsSpan());
+
+                Assert.Equal(expected, values);
+            }
+        }
+    }
+
     private static void CheckDescendingWide<T>() where T : unmanaged, IBinaryInteger<T>
     {
         var values = new T[131];

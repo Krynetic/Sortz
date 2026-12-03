@@ -86,6 +86,32 @@ public static partial class Sortz
         int width = Vector512<T>.Count;
         int left = 0, right = values.Length;
         ref T input = ref MemoryMarshal.GetReference(values);
+        if (PreferDirectBuckets && values.Length >= 8 * width)
+        {
+            for (; right - left >= 4 * width; left += 2 * width, right -= 2 * width)
+            {
+                int other = right - 2 * width;
+                var first = Vector512.LoadUnsafe(ref input, (nuint)left);
+                var second = Vector512.LoadUnsafe(ref input, (nuint)(left + width));
+                var third = Vector512.LoadUnsafe(ref input, (nuint)other);
+                var fourth = Vector512.LoadUnsafe(ref input, (nuint)(other + width));
+                var ordered = Vector512.GreaterThanOrEqual(first, Vector512.LoadUnsafe(ref input, (nuint)(left + 1)))
+                    & Vector512.GreaterThanOrEqual(second, Vector512.LoadUnsafe(ref input, (nuint)(left + width + 1)))
+                    & Vector512.GreaterThanOrEqual(Vector512.LoadUnsafe(ref input, (nuint)(other - 1)), third)
+                    & Vector512.GreaterThanOrEqual(Vector512.LoadUnsafe(ref input, (nuint)(other + width - 1)), fourth);
+                if (!Vector512.EqualsAll(ordered.AsByte(), Vector512.Create(byte.MaxValue)))
+                {
+                    RestoreReversedEnds(ref input, left, values.Length);
+                    return false;
+                }
+
+                ReverseLanes(fourth).StoreUnsafe(ref input, (nuint)left);
+                ReverseLanes(third).StoreUnsafe(ref input, (nuint)(left + width));
+                ReverseLanes(second).StoreUnsafe(ref input, (nuint)other);
+                ReverseLanes(first).StoreUnsafe(ref input, (nuint)(other + width));
+            }
+        }
+
         for (; right - left >= 2 * width; left += width, right -= width)
         {
             int other = right - width;
