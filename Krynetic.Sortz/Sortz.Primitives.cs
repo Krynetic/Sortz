@@ -312,6 +312,10 @@ public static partial class Sortz
             var laneKeys = Vector512.Create((ushort)0, 1, 2, 3, 4, 5, 6, 7,
                 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
                 24, 25, 26, 27, 28, 29, 30, 31);
+            var duplicateLower = Vector512.Create((ushort)0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7,
+                8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15);
+            var duplicateUpper = duplicateLower + Vector512.Create((ushort)16);
+            var occurrence = Vector512.Create(0x0001_0000u).AsUInt16();
 #endif
             for (int bucket = 0; bucket < Size; bucket += Vector512<ushort>.Count)
             {
@@ -319,7 +323,8 @@ public static partial class Sortz
                 uint occupied = ~(uint)Vector512.ExtractMostSignificantBits(
                     Vector512.Equals(frequencies, Vector512<ushort>.Zero));
 #if NET10_0_OR_GREATER
-                if (Avx512Vbmi2.IsSupported && occupied != 0 && offset <= values.Length - Vector512<ushort>.Count &&
+                if (occupied == 0) continue;
+                if (Avx512Vbmi2.IsSupported && offset <= values.Length - Vector512<ushort>.Count &&
                     !Vector512.GreaterThanAny(frequencies, Vector512.Create((ushort)1)))
                 {
                     // Subsequent buckets replace the unused lanes of this store.
@@ -327,6 +332,20 @@ public static partial class Sortz
                     var mask = ~Vector512.Equals(frequencies, Vector512<ushort>.Zero);
                     Avx512Vbmi2.Compress(Vector512<ushort>.Zero, mask, keys).StoreUnsafe(ref output, (nuint)offset);
                     offset += BitOperations.PopCount(occupied);
+                    continue;
+                }
+                if (Avx512Vbmi2.IsSupported && offset <= values.Length - 64 &&
+                    !Vector512.GreaterThanAny(frequencies, Vector512.Create((ushort)2)))
+                {
+                    var lo = Vector512.GreaterThan(Vector512.Shuffle(frequencies, duplicateLower), occurrence);
+                    var hi = Vector512.GreaterThan(Vector512.Shuffle(frequencies, duplicateUpper), occurrence);
+                    var start = Vector512.Create((ushort)bucket);
+                    Avx512Vbmi2.Compress(Vector512<ushort>.Zero, lo, duplicateLower + start)
+                        .StoreUnsafe(ref output, (nuint)offset);
+                    offset += Vector512.CountWhereAllBitsSet(lo);
+                    Avx512Vbmi2.Compress(Vector512<ushort>.Zero, hi, duplicateUpper + start)
+                        .StoreUnsafe(ref output, (nuint)offset);
+                    offset += Vector512.CountWhereAllBitsSet(hi);
                     continue;
                 }
 #endif
@@ -630,15 +649,35 @@ public static partial class Sortz
         }
 
         ref ushort bits = ref Unsafe.As<Half, ushort>(ref data);
-        int last = length - Vector512<ushort>.Count - 1;
-        for (int offset = 0; ; offset = Math.Min(offset + Vector512<ushort>.Count, last))
-        {
-            var left = HalfComparisonKeys(Vector512.LoadUnsafe(ref bits, (nuint)offset));
-            var right = HalfComparisonKeys(Vector512.LoadUnsafe(ref bits, (nuint)(offset + 1)));
-            if (descending ? Vector512.LessThanAny(left, right) : Vector512.GreaterThanAny(left, right))
-                return false;
+        int start = 0, end = length;
+        if (descending)
+            while (end > 0 && Half.IsNaN(Unsafe.Add(ref data, end - 1))) end--;
+        else
+            while (start < end && Half.IsNaN(Unsafe.Add(ref data, start))) start++;
 
-            if (offset == last) break;
+        if (start < end && (Half.IsNaN(Unsafe.Add(ref data, start)) || Half.IsNaN(Unsafe.Add(ref data, end - 1))))
+            return false;
+
+        int width = Vector512<ushort>.Count;
+        int last = end - width - 1;
+        if (last < start)
+        {
+            for (int i = start + 1; i < end; i++)
+            {
+                int comparison = Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i));
+                if (descending ? comparison < 0 : comparison > 0) return false;
+            }
+        }
+        else
+        {
+            for (int offset = start; ; offset = Math.Min(offset + width, last))
+            {
+                var left = HalfNumericKeys(Vector512.LoadUnsafe(ref bits, (nuint)offset));
+                var right = HalfNumericKeys(Vector512.LoadUnsafe(ref bits, (nuint)(offset + 1)));
+                if (descending ? Vector512.LessThanAny(left, right) : Vector512.GreaterThanAny(left, right))
+                    return false;
+                if (offset == last) break;
+            }
         }
 
         if (descending) values.Reverse();
@@ -646,16 +685,8 @@ public static partial class Sortz
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector512<ushort> HalfComparisonKeys(Vector512<ushort> bits)
-    {
-        var sign = Vector512.Create((ushort)0x8000);
-        var magnitude = bits & Vector512.Create((ushort)0x7fff);
-        var keys = bits ^ ((bits.AsInt16() >> 15).AsUInt16() | sign);
-        // CompareTo treats all NaNs as equal and orders them first. Both
-        // signs of zero also compare equal. The input bits stay untouched.
-        keys = Vector512.ConditionalSelect(Vector512.Equals(magnitude, Vector512<ushort>.Zero), sign, keys);
-        return Vector512.AndNot(keys, Vector512.GreaterThan(magnitude, Vector512.Create((ushort)0x7c00)));
-    }
+    private static Vector512<ushort> HalfNumericKeys(Vector512<ushort> bits) =>
+        bits ^ ((bits.AsInt16() >> 15).AsUInt16() | Vector512.Create((ushort)0x8000));
 
     private static void SortHalf(Span<Half> values)
     {
@@ -1221,9 +1252,33 @@ public static partial class Sortz
         public int Compare(decimal x, decimal y) => decimal.Compare(x, y);
     }
 
+    private static bool TryOrderedDecimal(Span<decimal> values)
+    {
+        ref decimal source = ref MemoryMarshal.GetReference(values);
+        int i = 1, order = 0;
+        while (i < values.Length &&
+            (order = decimal.Compare(Unsafe.Add(ref source, i - 1), Unsafe.Add(ref source, i))) == 0)
+            i++;
+
+        if (order > 0)
+        {
+            for (++i; i < values.Length; i++)
+                if (decimal.Compare(Unsafe.Add(ref source, i - 1), Unsafe.Add(ref source, i)) < 0)
+                    return false;
+            values.Reverse();
+        }
+        else
+        {
+            for (++i; i < values.Length; i++)
+                if (decimal.Compare(Unsafe.Add(ref source, i - 1), Unsafe.Add(ref source, i)) > 0)
+                    return false;
+        }
+        return true;
+    }
+
     private static void SortDecimal(Span<decimal> values)
     {
-        if (TryOrdered(values, Comparer<decimal>.Default)) return;
+        if (TryOrderedDecimal(values)) return;
         if (values.Length is >= 64 and <= 128 && TryRepairSmallDecimal(values)) return;
         if (values.Length is >= 64 and <= 65536 && TryProjectedCompact(values, new DecimalComparer(), false)) return;
         if (values.Length >= 64 && values.Length <= 1048576 && TryProjected128(values, new DecimalComparer(), false)) return;
