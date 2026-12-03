@@ -396,6 +396,8 @@ public static partial class Sortz
             SimdSort.SortInt64_128(MemoryMarshal.Cast<long, ulong>(values));
             return;
         }
+        if (values.Length is >= 768 and <= 2048 && PreferDirectBuckets && TrySortDirectBuckets(values))
+            return;
         // High-digit distribution avoids the large register network when
         // the input is sufficiently dispersed. Skewed inputs fall back.
         if (values.Length is >= 512 and <= 2048)
@@ -425,6 +427,8 @@ public static partial class Sortz
         if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
             TryRepairSmallInteger(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
+        if (values.Length is >= 768 and <= 2048 && PreferDirectBuckets && TrySortDirectBuckets(values))
+            return;
         if (values.Length is >= 512 and <= 2048 && TryBucketInteger(values)) return;
         SortPrimitiveUInt64(values);
     }
@@ -446,6 +450,9 @@ public static partial class Sortz
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SortPrimitiveUInt64(Span<ulong> values)
     {
+        if (values.Length is >= 8192 and <= 16384 && PreferDirectBuckets && TrySortDirectBuckets(values))
+            return;
+
         if (values.Length is >= 4096 and <= 65536)
         {
             bool bucketFirst = values.Length <= 16384 && PreferHighDigitBuckets;
@@ -651,9 +658,38 @@ public static partial class Sortz
         ref ushort bits = ref Unsafe.As<Half, ushort>(ref data);
         int start = 0, end = length;
         if (descending)
-            while (end > 0 && Half.IsNaN(Unsafe.Add(ref data, end - 1))) end--;
-        else
+        {
+            if (Half.IsNaN(Unsafe.Add(ref data, end - 1)))
+            {
+                while (end >= 32)
+                {
+                    uint numeric = (uint)Vector512.ExtractMostSignificantBits(
+                        ~HalfNaNMask(Vector512.LoadUnsafe(ref bits, (nuint)(end - 32))));
+                    if (numeric != 0)
+                    {
+                        end -= BitOperations.LeadingZeroCount(numeric);
+                        break;
+                    }
+                    end -= 32;
+                }
+                while (end > 0 && Half.IsNaN(Unsafe.Add(ref data, end - 1))) end--;
+            }
+        }
+        else if (Half.IsNaN(data))
+        {
+            while (start <= end - 32)
+            {
+                uint numeric = (uint)Vector512.ExtractMostSignificantBits(
+                    ~HalfNaNMask(Vector512.LoadUnsafe(ref bits, (nuint)start)));
+                if (numeric != 0)
+                {
+                    start += BitOperations.TrailingZeroCount(numeric);
+                    break;
+                }
+                start += 32;
+            }
             while (start < end && Half.IsNaN(Unsafe.Add(ref data, start))) start++;
+        }
 
         if (start < end && (Half.IsNaN(Unsafe.Add(ref data, start)) || Half.IsNaN(Unsafe.Add(ref data, end - 1))))
             return false;
@@ -683,6 +719,10 @@ public static partial class Sortz
         if (descending) values.Reverse();
         return true;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<ushort> HalfNaNMask(Vector512<ushort> bits) =>
+        Vector512.GreaterThan(bits & Vector512.Create((ushort)0x7fff), Vector512.Create((ushort)0x7c00));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector512<ushort> HalfNumericKeys(Vector512<ushort> bits) =>
@@ -810,6 +850,9 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
+        if (descending)
+            return TryReverseOrderedWide(values);
+
         ref ulong words = ref Unsafe.As<Int128, ulong>(ref data);
         if (!IsOrderedWideBlocks(ref words, ref i, length, signed: true, descending))
             return false;
@@ -820,7 +863,6 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
-        if (descending) ReverseWide(values);
         return true;
     }
 
@@ -840,6 +882,9 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
+        if (descending)
+            return TryReverseOrderedWide(values);
+
         ref ulong words = ref Unsafe.As<UInt128, ulong>(ref data);
         if (!IsOrderedWideBlocks(ref words, ref i, length, signed: false, descending))
             return false;
@@ -850,7 +895,6 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
-        if (descending) ReverseWide(values);
         return true;
     }
 
@@ -884,11 +928,23 @@ public static partial class Sortz
         return true;
     }
 
+    private static bool HasMixedWideOrder(ReadOnlySpan<Int128> values)
+    {
+        int down = 0;
+        for (int i = 1; i <= 8; i++)
+            down += values[i - 1] > values[i] ? 1 : 0;
+        return down is >= 3 and <= 5;
+    }
+
     private static void SortInt128(Span<Int128> values)
     {
         if (TryOrderedInt128(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
+        if (values.Length is >= 96 and <= 256 && PreferDirectBuckets &&
+            HasMixedWideOrder(values) && TrySortDirectBuckets(values)) return;
+        if (values.Length is >= 768 and <= 2048 && PreferDirectBuckets && TrySortDirectBuckets(values)) return;
+        if (values.Length is >= 8192 and <= 16384 && PreferDirectBuckets && TrySortDirectBuckets(values)) return;
         if (values.Length is >= 4096 and <= 16384 && PreferHighDigitBuckets && TryBucketInteger(values)) return;
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<Int128>.Default, true)) return;
         if (values.Length <= 1048576 && TryProjected128(values, Comparer<Int128>.Default, true)) return;
@@ -906,6 +962,9 @@ public static partial class Sortz
             BitConverter.IsLittleEndian && TryRepairSmallWide(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
+        if (values.Length is >= 96 and <= 256 && PreferDirectBuckets && TrySortDirectBuckets(values)) return;
+        if (values.Length is >= 768 and <= 2048 && PreferDirectBuckets && TrySortDirectBuckets(values)) return;
+        if (values.Length is >= 8192 and <= 16384 && PreferDirectBuckets && TrySortDirectBuckets(values)) return;
         if (values.Length is >= 4096 and <= 16384 && PreferHighDigitBuckets && TryBucketInteger(values)) return;
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<UInt128>.Default, false)) return;
         if (values.Length <= 1048576 && TryProjected128(values, Comparer<UInt128>.Default, false)) return;

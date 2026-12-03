@@ -7,6 +7,9 @@ namespace Krynetic.Sortz.Tests;
 public sealed class HighDigitBucketTests
 {
     [Theory]
+    [InlineData(129, false)]
+    [InlineData(1025, false)]
+    [InlineData(1025, true)]
     [InlineData(4096, false)]
     [InlineData(10001, false)]
     [InlineData(10001, true)]
@@ -18,6 +21,29 @@ public sealed class HighDigitBucketTests
         Verify<ulong>(length, denseHighDigit);
         Verify<Int128>(length, denseHighDigit);
         Verify<UInt128>(length, denseHighDigit);
+    }
+
+    [Fact]
+    public void SortsDescendingWideKeysWithAnInversionAfterTheFirstBlocks()
+    {
+        CheckDescendingWide<Int128>();
+        CheckDescendingWide<UInt128>();
+    }
+
+    private static void CheckDescendingWide<T>() where T : unmanaged, IBinaryInteger<T>
+    {
+        var values = new T[131];
+        values[0] = values[^1] = T.One;
+        Span<T> input = values.AsSpan(1, 129);
+        for (int i = 0; i < input.Length; i++)
+            input[i] = T.CreateTruncating(input.Length - i);
+
+        (input[37], input[89]) = (input[89], input[37]);
+        Sortz.Sort(input);
+        for (int i = 0; i < input.Length; i++)
+            Assert.Equal(T.CreateTruncating(i + 1), input[i]);
+        Assert.Equal(T.One, values[0]);
+        Assert.Equal(T.One, values[^1]);
     }
 
     private static void Verify<T>(int length, bool denseHighDigit)

@@ -52,7 +52,12 @@ public static partial class Sortz
     {
         var a = Vector512.LoadUnsafe(ref words, (nuint)left * 2);
         var b = Vector512.LoadUnsafe(ref words, (nuint)(left + 1) * 2);
-        if (descending) (a, b) = (b, a);
+        return descending ? WideInversionMask(b, a, signed) : WideInversionMask(a, b, signed);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong WideInversionMask(Vector512<ulong> a, Vector512<ulong> b, bool signed)
+    {
         // Full-width random keys almost never share the high 64 bits.
         // Strictly ordered high lanes prove all four comparisons at once.
         ulong less = signed
@@ -67,21 +72,54 @@ public static partial class Sortz
         return (high | (equal & greater)) & 0x55UL;
     }
 
-    private static void ReverseWide<T>(Span<T> values) where T : unmanaged
+    private static bool TryReverseOrderedWide<T>(Span<T> values) where T : unmanaged, IComparable<T>
     {
-        ref ulong data = ref Unsafe.As<T, ulong>(ref MemoryMarshal.GetReference(values));
-        int left = 0, right = values.Length;
+        const int Width = 4;
+        bool signed = typeof(T) == typeof(Int128);
+        int length = values.Length;
+        ref T input = ref MemoryMarshal.GetReference(values);
+        ref ulong words = ref Unsafe.As<T, ulong>(ref input);
         var order = Vector512.Create(6UL, 7UL, 4UL, 5UL, 2UL, 3UL, 0UL, 1UL);
-        while (right - left >= 8)
+        int left = 0, right = length;
+
+        for (; right - left >= 2 * Width; left += Width, right -= Width)
         {
-            right -= 4;
-            var a = Vector512.LoadUnsafe(ref data, (nuint)left * 2);
-            var b = Vector512.LoadUnsafe(ref data, (nuint)right * 2);
-            Vector512.Shuffle(b, order).StoreUnsafe(ref data, (nuint)left * 2);
-            Vector512.Shuffle(a, order).StoreUnsafe(ref data, (nuint)right * 2);
-            left += 4;
+            int other = right - Width;
+            var lower = Vector512.LoadUnsafe(ref words, (nuint)left * 2);
+            var upper = Vector512.LoadUnsafe(ref words, (nuint)other * 2);
+            if (WideInversionMask(Vector512.LoadUnsafe(ref words, (nuint)(left + 1) * 2), lower, signed) != 0 ||
+                WideInversionMask(upper, Vector512.LoadUnsafe(ref words, (nuint)(other - 1) * 2), signed) != 0)
+            {
+                RestoreWideEnds(ref words, left, length, order);
+                return false;
+            }
+            Vector512.Shuffle(upper, order).StoreUnsafe(ref words, (nuint)left * 2);
+            Vector512.Shuffle(lower, order).StoreUnsafe(ref words, (nuint)other * 2);
         }
-        values.Slice(left, right - left).Reverse();
+
+        for (int i = left + 1; i < right; i++)
+        {
+            if (Unsafe.Add(ref input, i - 1).CompareTo(Unsafe.Add(ref input, i)) < 0)
+            {
+                RestoreWideEnds(ref words, left, length, order);
+                return false;
+            }
+        }
+
+        values[left..right].Reverse();
+        return true;
+    }
+
+    private static void RestoreWideEnds(ref ulong words, int paired, int length, Vector512<ulong> order)
+    {
+        for (int i = 0; i < paired; i += 4)
+        {
+            int other = length - 4 - i;
+            var lower = Vector512.LoadUnsafe(ref words, (nuint)i * 2);
+            var upper = Vector512.LoadUnsafe(ref words, (nuint)other * 2);
+            Vector512.Shuffle(upper, order).StoreUnsafe(ref words, (nuint)i * 2);
+            Vector512.Shuffle(lower, order).StoreUnsafe(ref words, (nuint)other * 2);
+        }
     }
 
     // Only the inversion endpoints can change on sparse transpositions.

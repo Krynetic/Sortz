@@ -527,11 +527,17 @@ public static partial class Sortz
             return;
         }
 
+        if (count is >= 768 and <= 2048 && PreferDirectBuckets && TrySortDirectBuckets(values))
+            return;
+
         if (Vector512.IsHardwareAccelerated && count <= 1024)
         {
             SimdSort.SortInt32(values);
             return;
         }
+
+        if (count is >= 8192 and <= 16384 && PreferDirectBuckets && TrySortDirectBuckets(values))
+            return;
 
         if (count is >= 4096 and <= 16384 && PreferHighDigitBuckets && TryBucketInteger(values))
             return;
