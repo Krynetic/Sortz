@@ -2,9 +2,6 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-#if NET10_0_OR_GREATER
-using System.Runtime.Intrinsics.X86;
-#endif
 
 namespace Krynetic.Sortz;
 
@@ -432,70 +429,6 @@ internal static class SimdSort
         SortUInt64Core(padded);
         padded[..values.Length].CopyTo(values);
     }
-
-#if NET10_0_OR_GREATER
-    private static readonly Vector512<ulong> UInt64LaneIndices = Vector512.Create(0UL, 1, 2, 3, 4, 5, 6, 7);
-
-    internal static unsafe void SortPartialUInt64(Span<ulong> values)
-    {
-        int count = values.Length;
-        fixed (ulong* data = values)
-        {
-            var a = LoadSortedUInt64(data, Math.Min(8, count));
-            if (count <= 8)
-            {
-                StorePartialUInt64(data, a, count);
-                return;
-            }
-
-            var b = LoadSortedUInt64(data + 8, Math.Min(8, count - 8));
-            MergeUInt64Pair(ref a, ref b);
-            if (count <= 16)
-            {
-                Vector512.Store(a, data);
-                StorePartialUInt64(data + 8, b, count - 8);
-                return;
-            }
-
-            var c = LoadSortedUInt64(data + 16, Math.Min(8, count - 16));
-            var d = count > 24 ? LoadSortedUInt64(data + 24, count - 24) : Vector512<ulong>.AllBitsSet;
-            MergeUInt64Pair(ref c, ref d);
-
-            var reversedD = Vector512.Shuffle(d, ReverseUInt64);
-            var reversedC = Vector512.Shuffle(c, ReverseUInt64);
-            var loA = Vector512.Min(a, reversedD);
-            var loB = Vector512.Min(b, reversedC);
-            var hiA = Vector512.Max(a, reversedD);
-            var hiB = Vector512.Max(b, reversedC);
-            Vector512.Store(MergeVectorUInt64(Vector512.Min(loA, loB)), data);
-            Vector512.Store(MergeVectorUInt64(Vector512.Max(loA, loB)), data + 8);
-            StorePartialUInt64(data + 16, MergeVectorUInt64(Vector512.Min(hiA, hiB)), Math.Min(8, count - 16));
-            if (count > 24)
-                StorePartialUInt64(data + 24, MergeVectorUInt64(Vector512.Max(hiA, hiB)), count - 24);
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe Vector512<ulong> LoadSortedUInt64(ulong* address, int count) =>
-        SortVectorUInt64(count == 8 ? Vector512.Load(address) :
-            Avx512F.MaskLoad(address, Vector512.LessThan(UInt64LaneIndices, Vector512.Create((ulong)count)),
-                Vector512<ulong>.AllBitsSet));
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe void StorePartialUInt64(ulong* address, Vector512<ulong> values, int count)
-    {
-        if (count == 8) Vector512.Store(values, address);
-        else Avx512F.MaskStore(address, Vector512.LessThan(UInt64LaneIndices, Vector512.Create((ulong)count)), values);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void MergeUInt64Pair(ref Vector512<ulong> a, ref Vector512<ulong> b)
-    {
-        var reversed = Vector512.Shuffle(b, ReverseUInt64);
-        b = MergeVectorUInt64(Vector512.Max(a, reversed));
-        a = MergeVectorUInt64(Vector512.Min(a, reversed));
-    }
-#endif
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void Sort128UInt64(Span<ulong> values)

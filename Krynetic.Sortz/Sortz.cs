@@ -533,6 +533,9 @@ public static partial class Sortz
             return;
         }
 
+        if (count is >= 4096 and <= 16384 && TryBucketInteger(values))
+            return;
+
         if (count is >= 4096 and <= 65535)
             SortInt32CompactRadix(values);
         else if (count >= 4096)
@@ -735,11 +738,8 @@ public static partial class Sortz
         }
     }
 
-    private static void SortInt32Wide(Span<int> values, bool tryMsd = true)
+    private static void SortInt32Wide(Span<int> values)
     {
-        if (tryMsd && values.Length >= 524288 && TrySortMsdRadix(values, 0x80000000u))
-            return;
-
         int count = values.Length;
         Span<int> counts = stackalloc int[2048 + 2048 + 1024];
         counts.Clear();
@@ -1634,8 +1634,9 @@ public static partial class Sortz
         }
 
         if (numbers.Length is >= 512 and <= 16384 &&
-            (!Vector512.IsHardwareAccelerated || numbers.Length > 1024) &&
-            (TrySortCompactDouble(numbers) || TrySortProjected(numbers)))
+            (numbers.Length <= 1024 && Vector512.IsHardwareAccelerated
+                ? TrySortProjected(numbers)
+                : TrySortCompactDouble(numbers) || TrySortProjected(numbers)))
             return;
 
         Span<ulong> bits = MemoryMarshal.Cast<double, ulong>(numbers);
@@ -1962,11 +1963,8 @@ public static partial class Sortz
         }
     }
 
-    private static void SortUInt64Wide(Span<ulong> bits, bool tryMsd = true)
+    private static void SortUInt64Wide(Span<ulong> bits)
     {
-        if (tryMsd && bits.Length >= 524288 && TrySortMsdRadix(bits, 0))
-            return;
-
         const int width = 11, stride = 2048;
         Span<int> counts = stackalloc int[stride * 5 + 512];
         counts.Clear();
