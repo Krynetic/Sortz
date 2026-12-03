@@ -1055,7 +1055,7 @@ public static partial class Sortz
     // Use the high bits of a wide integer (or decimal prefix) as a monotone coarse key,
     // packing the original index into the remaining bits. Full comparisons
     // resolve collisions; dense prefixes fall back to the wider projection.
-    private static bool TryProjectedCompact<T, TComparer>(Span<T> values, TComparer comparer, bool signed)
+    private static bool TryProjectedCompact<T, TComparer>(Span<T> values, TComparer comparer, bool signed, bool sparseOnly = false)
         where T : unmanaged where TComparer : IComparer<T>
     {
         int length = values.Length;
@@ -1144,10 +1144,13 @@ public static partial class Sortz
                 TryRepairSmallProjected(keys, out sparseLow, out sparseHigh);
             // Decimal comparisons are expensive; repair compact integer
             // keys first, then resolve equal prefixes with the exact comparer.
-            bool sparse = !repaired && typeof(T) == typeof(decimal) && length >= 256 &&
+            bool sparse = !repaired && (sparseOnly || typeof(T) == typeof(decimal)) && length >= 256 &&
                 TrySparseRepair(keys);
             if (!repaired && !sparse)
+            {
+                if (sparseOnly) return false;
                 SortProjectedInt32(keys, indexBits);
+            }
             int maxCollision = Math.Max(64, length / 8);
             for (int i = maxCollision; i < length; i += maxCollision)
                 if (((uint)keys[i] & ~indexMask) == ((uint)keys[i - maxCollision] & ~indexMask))

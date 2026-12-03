@@ -337,6 +337,13 @@ public static partial class Sortz
             }
         }
 
+        // A compact key retains the order of the high words. Repair the
+        // projected permutation first and resolve collisions at full width.
+        if (allowCompaction && PreferDirectBuckets && length is >= 1024 and <= 16384 &&
+            (typeof(T) == typeof(Int128) || typeof(T) == typeof(UInt128)) &&
+            TryProjectedCompact(values, Comparer<T>.Default, typeof(T) == typeof(Int128), sparseOnly: true))
+            return true;
+
 #if NET10_0_OR_GREATER
         if (allowCompaction && length is >= 1024 and <= 16384 && Avx512F.IsSupported &&
             (typeof(T) == typeof(int) || typeof(T) == typeof(uint) ||

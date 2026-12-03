@@ -64,4 +64,34 @@ public sealed class DecimalPrefixTests
         Sortz.Sort(values.AsSpan());
         Assert.Equal(expected, values);
     }
+
+    [Theory]
+    [InlineData(1024)]
+    [InlineData(10001)]
+    public void SparseWideProjectionResolvesEqualHighPrefixes(int length)
+    {
+        var random = new Random(length);
+        Int128[] signed = Enumerable.Range(0, length)
+            .Select(i => ((Int128)((i / 9 - length / 18L) << 50) << 64)
+                | (ulong)random.NextInt64(long.MinValue, long.MaxValue)).ToArray();
+        UInt128[] unsigned = signed.Select(value => unchecked((UInt128)value)).ToArray();
+
+        Check(signed, random);
+        Check(unsigned, random);
+
+        static void Check<T>(T[] expected, Random random)
+        {
+            Array.Sort(expected);
+            T[] values = (T[])expected.Clone();
+            for (int i = 0; i < values.Length / 40; i++)
+            {
+                int left = random.Next(values.Length), right = random.Next(values.Length);
+                (values[left], values[right]) = (values[right], values[left]);
+            }
+
+            Sortz.Sort(values.AsSpan());
+
+            Assert.Equal(expected, values);
+        }
+    }
 }
