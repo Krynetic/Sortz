@@ -20,6 +20,24 @@ public static partial class Sortz
         MaxDegreeOfParallelism = Math.Max(1, ParallelSortProcessorCount)
     };
 
+    private static bool HasSparseDecimalDisorder(ReadOnlySpan<decimal> values)
+    {
+        int disorder = 0;
+        for (int i = 1; i <= 16; i++)
+            if (decimal.Compare(values[i - 1], values[i]) > 0 && ++disorder > 4)
+                return false;
+        int stride = values.Length >> 2;
+        for (int block = 1; block <= 3; block++)
+        {
+            disorder = 0;
+            int start = block * stride;
+            for (int i = start; i < start + 8; i++)
+                if (decimal.Compare(values[i - 1], values[i]) > 0 && ++disorder > 3)
+                    return false;
+        }
+        return true;
+    }
+
     // Decimal prefix extraction is independent per value. Use the same
     // exact normalization as the sequential path, with bounded workers
     // and pooled arrays so no caller-owned span crosses a thread boundary.
@@ -32,21 +50,6 @@ public static partial class Sortz
             Volatile.Read(ref parallelSortActive) != 0)
             return false;
 
-        // Parallel projection pays off on the sparse path; random inputs
-        // should avoid the array copies and scheduling overhead.
-        int disorder = 0;
-        for (int i = 1; i <= 16; i++)
-            if (decimal.Compare(values[i - 1], values[i]) > 0 && ++disorder > 4)
-                return false;
-        int stride = length >> 2;
-        for (int block = 1; block <= 3; block++)
-        {
-            disorder = 0;
-            int start = block * stride;
-            for (int i = start; i < start + 8; i++)
-                if (decimal.Compare(values[i - 1], values[i]) > 0 && ++disorder > 3)
-                    return false;
-        }
         if (Interlocked.CompareExchange(ref parallelSortActive, 1, 0) != 0)
             return false;
 
@@ -58,7 +61,7 @@ public static partial class Sortz
             destination = ArrayPool<int>.Shared.Rent(length);
             values.CopyTo(source.AsSpan(0, length));
             Span<int> parts = stackalloc int[4];
-            uint firstPrefix = ((uint)(DecimalPrefix(source[0], parts) >> 32) ^
+            uint firstPrefix = (CompactDecimalPrefix(source[0], parts) ^
                 0x80000000u) & ~indexMask;
             int differences = 0;
             int workers = Math.Min(ParallelSortProcessorCount, Math.Max(2, length / 2048));
@@ -72,7 +75,7 @@ public static partial class Sortz
                 uint local = 0;
                 for (int i = start; i < end; i++)
                 {
-                    uint prefix = ((uint)(DecimalPrefix(input[i], localParts) >> 32) ^
+                    uint prefix = (CompactDecimalPrefix(input[i], localParts) ^
                         0x80000000u) & ~indexMask;
                     output[i] = (int)(prefix | (uint)i);
                     local |= prefix ^ firstPrefix;

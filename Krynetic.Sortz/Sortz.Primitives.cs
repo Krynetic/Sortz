@@ -174,7 +174,24 @@ public static partial class Sortz
             Unsafe.Add(ref h, Unsafe.Add(ref data, index) ^ sign)++;
 
         int offset = 0;
-        for (int i = 0; i < 256; i++)
+        int bucket = 0;
+        if (striped && PreferDirectBuckets)
+        {
+            for (; bucket < 256 && offset <= values.Length - 64; bucket++)
+            {
+                int frequency = Unsafe.Add(ref h, bucket) + Unsafe.Add(ref h, bucket + 256)
+                    + Unsafe.Add(ref h, bucket + 512) + Unsafe.Add(ref h, bucket + 768);
+                // Later buckets overwrite any excess bytes in the last cache line.
+                byte value = (byte)(bucket ^ sign);
+                if (frequency <= 64)
+                    Vector512.Create(value).StoreUnsafe(ref data, (nuint)offset);
+                else
+                    values.Slice(offset, frequency).Fill(value);
+                offset += frequency;
+            }
+        }
+
+        for (int i = bucket; i < 256; i++)
         {
             int frequency = Unsafe.Add(ref h, i);
             if (striped)
@@ -1055,7 +1072,9 @@ public static partial class Sortz
             uint first = 0, varying = 0;
             Span<int> parts = stackalloc int[4];
             int index = 0;
-            if (typeof(T) == typeof(decimal) && length >= 8192 &&
+            bool compactDecimal = typeof(T) == typeof(decimal) &&
+                (length < 8192 || HasSparseDecimalDisorder(MemoryMarshal.Cast<T, decimal>(values)));
+            if (compactDecimal && length >= 8192 &&
                 TryParallelDecimalProjection(MemoryMarshal.Cast<T, decimal>(values),
                     keys, indexMask, out first, out varying))
                 index = length;
@@ -1107,7 +1126,9 @@ public static partial class Sortz
             for (; index < length; index++)
             {
                 uint high = typeof(T) == typeof(decimal)
-                    ? (uint)(DecimalPrefix(Unsafe.As<T, decimal>(ref Unsafe.Add(ref input, index)), parts) >> 32)
+                    ? compactDecimal
+                        ? CompactDecimalPrefix(Unsafe.As<T, decimal>(ref Unsafe.Add(ref input, index)), parts)
+                        : (uint)(DecimalPrefix(Unsafe.As<T, decimal>(ref Unsafe.Add(ref input, index)), parts) >> 32)
                     : typeof(T) == typeof(ulong)
                         ? (uint)(Unsafe.As<T, ulong>(ref Unsafe.Add(ref input, index)) >> 32)
                         : (uint)(Unsafe.As<T, UInt128>(ref Unsafe.Add(ref input, index)) >> 96);
@@ -1234,11 +1255,45 @@ public static partial class Sortz
         ((UInt128)5421010862UL << 64) | 7886392056514347008UL
     ];
 
+    // The highest 96-bit coefficients need at most one decimal shift.
+    // The compact key only uses the high word of the normalized coefficient.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint CompactDecimalPrefix(decimal value, Span<int> parts)
+    {
+        decimal.GetBits(value, parts);
+        uint high = (uint)parts[2];
+        const uint Power28High = 542_101_086; // High word of 10^28.
+        const uint Power27High = 54_210_108; // High word of 10^27.
+        if (high > Power27High && high != Power28High)
+        {
+            int digits = 29;
+            ulong normalizedHigh = high;
+            if (high < Power28High)
+            {
+                ulong low = (uint)parts[0] | ((ulong)(uint)parts[1] << 32);
+                normalizedHigh = high * 10UL + Math.BigMul(low, 10UL, out _);
+                digits = 28;
+            }
+
+            int flags = parts[3];
+            int exponent = digits - ((flags >> 16) & 255) + 28;
+            uint key = 0x80000000u | ((uint)exponent << 25) | (uint)(normalizedHigh >> 8);
+            return flags < 0 ? ~key : key;
+        }
+
+        return (uint)(DecimalPrefixFromBits(parts) >> 32);
+    }
+
     // Normalize a decimal coefficient to 29 digits and encode its decimal
     // exponent. Equal numeric values have the same prefix regardless of scale.
     private static ulong DecimalPrefix(decimal value, Span<int> parts)
     {
         decimal.GetBits(value, parts);
+        return DecimalPrefixFromBits(parts);
+    }
+
+    private static ulong DecimalPrefixFromBits(ReadOnlySpan<int> parts)
+    {
         ulong low = (uint)parts[0] | ((ulong)(uint)parts[1] << 32);
         uint high = (uint)parts[2];
         if ((low | high) == 0) return 0x8000000000000000UL;
