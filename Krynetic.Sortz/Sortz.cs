@@ -1634,9 +1634,8 @@ public static partial class Sortz
         }
 
         if (numbers.Length is >= 512 and <= 16384 &&
-            (numbers.Length <= 1024 && Vector512.IsHardwareAccelerated
-                ? TrySortProjected(numbers)
-                : TrySortCompactDouble(numbers) || TrySortProjected(numbers)))
+            (!Vector512.IsHardwareAccelerated || numbers.Length > 1024) &&
+            (TrySortCompactDouble(numbers) || TrySortProjected(numbers)))
             return;
 
         Span<ulong> bits = MemoryMarshal.Cast<double, ulong>(numbers);
