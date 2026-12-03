@@ -328,6 +328,31 @@ public sealed class CompetitivePathTests
         CheckSparsePrimitive(ints.Select(x => x % 13).ToArray(), random);
     }
 
+    [Theory]
+    [InlineData(1024)]
+    [InlineData(10001)]
+    public void CompactedFloatingDisorderPreservesNaNPayloadsAndAdjacentOutliers(int length)
+    {
+        double[] input = Enumerable.Range(0, length).Select(i => (double)(i - length / 2)).ToArray();
+        input[0] = BitConverter.UInt64BitsToDouble(0x7ff8_0000_0000_0042);
+        input[1] = BitConverter.UInt64BitsToDouble(0xfff8_0000_0000_0095);
+        input[2] = double.NegativeInfinity;
+        input[length / 2] = -0.0;
+        input[length / 2 + 1] = +0.0;
+        (input[0], input[65]) = (input[65], input[0]);
+        (input[1], input[66]) = (input[66], input[1]);
+        (input[131], input[^2]) = (input[^2], input[131]);
+        (input[132], input[^3]) = (input[^3], input[132]);
+        double[] expected = (double[])input.Clone();
+        Array.Sort(expected);
+
+        Sortz.Sort(input.AsSpan());
+
+        Assert.Equal(expected, input);
+        Assert.Equal(expected.Select(BitConverter.DoubleToUInt64Bits).Order(),
+            input.Select(BitConverter.DoubleToUInt64Bits).Order());
+    }
+
     private static void CheckSparsePrimitive<T>(T[] expected, Random random)
     {
         Array.Sort(expected);

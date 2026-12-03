@@ -341,8 +341,9 @@ public static partial class Sortz
         if (allowCompaction && length is >= 1024 and <= 16384 && Avx512F.IsSupported &&
             (typeof(T) == typeof(int) || typeof(T) == typeof(uint) ||
              typeof(T) == typeof(long) || typeof(T) == typeof(ulong) ||
+             (PreferDirectBuckets && (typeof(T) == typeof(float) || typeof(T) == typeof(double))) ||
              (Avx512Vbmi2.IsSupported && (typeof(T) == typeof(short) || typeof(T) == typeof(ushort)))) &&
-            TryCompactIntegerDisorder(values))
+            TryCompactDisorder(values))
             return true;
 #endif
 
@@ -579,8 +580,32 @@ public static partial class Sortz
         }
     }
 
+    private static void MergeDisjoint<T>(Span<T> output, ReadOnlySpan<T> retained, ReadOnlySpan<T> outliers)
+        where T : unmanaged, IComparable<T>
+    {
+        ref T good = ref MemoryMarshal.GetReference(retained);
+        ref T target = ref MemoryMarshal.GetReference(output);
+        int width = Vector512<T>.Count;
+        int left = 0, index = 0;
+        foreach (T key in outliers)
+        {
+            while (left <= retained.Length - width && Unsafe.Add(ref good, left + width - 1).CompareTo(key) <= 0)
+            {
+                Vector512.LoadUnsafe(ref good, (nuint)left).StoreUnsafe(ref target, (nuint)index);
+                left += width;
+                index += width;
+            }
+
+            while (left < retained.Length && Unsafe.Add(ref good, left).CompareTo(key) <= 0)
+                Unsafe.Add(ref target, index++) = Unsafe.Add(ref good, left++);
+            Unsafe.Add(ref target, index++) = key;
+        }
+
+        retained[left..].CopyTo(output[index..]);
+    }
+
 #if NET10_0_OR_GREATER
-    private static bool TryCompactIntegerDisorder<T>(Span<T> values) where T : unmanaged, IComparable<T>
+    private static bool TryCompactDisorder<T>(Span<T> values) where T : unmanaged, IComparable<T>
     {
         int length = values.Length;
         int width = Vector512<T>.Count;
@@ -605,6 +630,10 @@ public static partial class Sortz
                 var left = Vector512.LoadUnsafe(ref source, (nuint)(i - 1));
                 var right = Vector512.LoadUnsafe(ref source, (nuint)(i + 1));
                 var mask = Vector512.GreaterThan(left, current) | Vector512.GreaterThan(current, right);
+                // When the two neighbors are ordered, only the middle key
+                // needs to move. The retained run is validated before merging.
+                if (PreferDirectBuckets)
+                    mask &= Vector512.LessThanOrEqual(left, right);
                 int rejectedCount = Vector512.CountWhereAllBitsSet(mask);
                 if (dropped + rejectedCount > maximumRejected)
                     return false;
@@ -656,8 +685,13 @@ public static partial class Sortz
 
             var outliers = rejected[..dropped];
             Sort(outliers);
-            retained.CopyTo(values);
-            MergeDisorderedKeys(values, kept, outliers);
+            if (PreferDirectBuckets)
+                MergeDisjoint(values, retained, outliers);
+            else
+            {
+                retained.CopyTo(values);
+                MergeDisorderedKeys(values, kept, outliers);
+            }
             return true;
         }
         finally { if (rented is not null) ArrayPool<T>.Shared.Return(rented); }
