@@ -24,6 +24,29 @@ public sealed class HighDigitBucketTests
     }
 
     [Fact]
+    public void PairedSlotsMergeOverflowBetweenBothKeysAndAcrossAdjacentSlots()
+    {
+        const int length = 10000;
+        var random = new Random(560);
+        int[] values = Enumerable.Range(0, length).Select(i =>
+        {
+            int digit = ((i / 5) * 29) & 0xffff;
+            return (digit << 16) | random.Next(65536);
+        }).ToArray();
+        // Keep the overflow sparse enough to exercise both the paired slots
+        // and the sorted spill in the same pass.
+        for (int i = 0; i < 9500; i++)
+            values[i] = unchecked((int)((uint)(i * 3) << 16)) | random.Next(65536);
+        random.Shuffle(values);
+        int[] expected = (int[])values.Clone();
+        Array.Sort(expected);
+
+        Sortz.Sort(values.AsSpan());
+
+        Assert.Equal(expected, values);
+    }
+
+    [Fact]
     public void SortsDescendingWideKeysWithAnInversionAfterTheFirstBlocks()
     {
         CheckDescendingWide<Int128>();

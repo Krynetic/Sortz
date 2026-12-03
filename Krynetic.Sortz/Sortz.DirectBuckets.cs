@@ -20,10 +20,20 @@ public static partial class Sortz
         return vendor.Ebx == 0x756e6547 && vendor.Edx == 0x49656e69 && vendor.Ecx == 0x6c65746e;
     }
 
-    // A wide leading digit usually has a single key. Keep it directly in its
-    // slot and sort the smaller overflow independently.
-    private static bool TrySortDirectBuckets<T>(Span<T> values) where T : unmanaged, IBinaryInteger<T>
+    // A wide leading digit usually has a single key. Store it directly,
+    // pairing the first two keys in larger inputs to keep overflow small.
+    private readonly struct SingleSlot;
+    private readonly struct PairedSlots;
+
+    private static bool TrySortDirectBuckets<T>(Span<T> values) where T : unmanaged, IBinaryInteger<T> =>
+        values.Length >= 8192
+            ? TrySortDirectBuckets<T, PairedSlots>(values)
+            : TrySortDirectBuckets<T, SingleSlot>(values);
+
+    private static bool TrySortDirectBuckets<T, TSlots>(Span<T> values)
+        where T : unmanaged, IBinaryInteger<T> where TSlots : struct
     {
+        bool paired = typeof(TSlots) == typeof(PairedSlots);
         int bitsPerSlot = values.Length < 4096 ? Math.Clamp(BitOperations.Log2((uint)values.Length) + 3, 10, 13) : 16;
         int slotCount = 1 << bitsPerSlot;
         int shift = Math.Min(Unsafe.SizeOf<T>() * 8, 64) - bitsPerSlot;
@@ -31,13 +41,17 @@ public static partial class Sortz
             ? slotCount >> 1 : 0;
         Span<ulong> present = stackalloc ulong[slotCount / 64];
         Span<ulong> collided = stackalloc ulong[slotCount / 64];
+        Span<ulong> repeated = paired ? stackalloc ulong[slotCount / 64] : [];
         present.Clear();
         collided.Clear();
+        repeated.Clear();
         Span<T> overflow = stackalloc T[values.Length >> 3];
-        T[] rented = ArrayPool<T>.Shared.Rent(slotCount);
+        T[] rented = ArrayPool<T>.Shared.Rent(paired ? slotCount * 2 : slotCount);
         try
         {
             ref T slots = ref MemoryMarshal.GetArrayDataReference(rented);
+            ref T secondary = ref Unsafe.Add(ref slots, paired ? slotCount : 0);
+            ref ulong repeatWords = ref MemoryMarshal.GetReference(repeated);
             ref ulong seen = ref MemoryMarshal.GetReference(present);
             ref ulong overflowWords = ref MemoryMarshal.GetReference(collided);
             int overflowCount = 0;
@@ -54,9 +68,21 @@ public static partial class Sortz
                 }
                 else
                 {
-                    if (overflowCount == overflow.Length) return false;
-                    overflow[overflowCount++] = key;
-                    Unsafe.Add(ref overflowWords, word) |= bit;
+                    ref ulong shared = ref Unsafe.Add(ref overflowWords, word);
+                    if (paired && (shared & bit) == 0)
+                    {
+                        shared |= bit;
+                        Unsafe.Add(ref secondary, slot) = key;
+                    }
+                    else
+                    {
+                        if (overflowCount == overflow.Length) return false;
+                        overflow[overflowCount++] = key;
+                        if (paired)
+                            Unsafe.Add(ref repeatWords, word) |= bit;
+                        else
+                            shared |= bit;
+                    }
                 }
             }
 
@@ -74,6 +100,7 @@ public static partial class Sortz
             {
                 ulong bits = Unsafe.Add(ref seen, word);
                 ulong shared = Unsafe.Add(ref overflowWords, word);
+                ulong extraSlots = paired ? Unsafe.Add(ref repeatWords, word) : 0;
                 int slotBase = word << 6;
                 while (shared != 0)
                 {
@@ -85,12 +112,36 @@ public static partial class Sortz
                             slotBase + BitOperations.TrailingZeroCount(singles));
 
                     int slot = slotBase + BitOperations.TrailingZeroCount(shared);
-                    T key = Unsafe.Add(ref slots, slot);
-                    while (spill < overflowCount && extras[spill] < key)
-                        Unsafe.Add(ref result, output++) = extras[spill++];
-                    Unsafe.Add(ref result, output++) = key;
-                    while (spill < overflowCount && (GetDirectSlot(extras[spill], shift) ^ sign) == slot)
-                        Unsafe.Add(ref result, output++) = extras[spill++];
+                    T lowerKey = Unsafe.Add(ref slots, slot);
+                    if (paired)
+                    {
+                        T upperKey = Unsafe.Add(ref secondary, slot);
+                        if (lowerKey > upperKey) (lowerKey, upperKey) = (upperKey, lowerKey);
+                        if ((extraSlots & collision) == 0)
+                        {
+                            Unsafe.Add(ref result, output++) = lowerKey;
+                            Unsafe.Add(ref result, output++) = upperKey;
+                        }
+                        else
+                        {
+                            while (spill < overflowCount && extras[spill] < lowerKey)
+                                Unsafe.Add(ref result, output++) = extras[spill++];
+                            Unsafe.Add(ref result, output++) = lowerKey;
+                            while (spill < overflowCount && extras[spill] < upperKey)
+                                Unsafe.Add(ref result, output++) = extras[spill++];
+                            Unsafe.Add(ref result, output++) = upperKey;
+                            while (spill < overflowCount && (GetDirectSlot(extras[spill], shift) ^ sign) == slot)
+                                Unsafe.Add(ref result, output++) = extras[spill++];
+                        }
+                    }
+                    else
+                    {
+                        while (spill < overflowCount && extras[spill] < lowerKey)
+                            Unsafe.Add(ref result, output++) = extras[spill++];
+                        Unsafe.Add(ref result, output++) = lowerKey;
+                        while (spill < overflowCount && (GetDirectSlot(extras[spill], shift) ^ sign) == slot)
+                            Unsafe.Add(ref result, output++) = extras[spill++];
+                    }
                     bits &= ~(collision | lower);
                     shared &= shared - 1;
                 }

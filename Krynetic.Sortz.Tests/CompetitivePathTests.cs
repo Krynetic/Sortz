@@ -111,6 +111,20 @@ public sealed class CompetitivePathTests
         }
     }
 
+    [Fact]
+    public void LongOrdinalScanHandlesLateNonLatin1AndEqualPrefixes()
+    {
+        string[] expected = Enumerable.Range(0, 10000).Select(i => $"prefix-{i / 10:D4}{i % 10:D2}").ToArray();
+        expected[^1] = "\u0100long-enough";
+        Array.Sort(expected, StringComparer.Ordinal);
+        string[] actual = (string[])expected.Clone();
+        (actual[^1], actual[^2]) = (actual[^2], actual[^1]);
+
+        Sortz.Sort(actual.AsSpan(), StringComparer.Ordinal);
+
+        Assert.Equal(expected, actual);
+    }
+
     [Theory]
     [InlineData(64)]
     [InlineData(65)]

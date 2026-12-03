@@ -919,6 +919,24 @@ public static partial class Sortz
     private static bool IsOrderedWideBlocks(ref ulong words, ref int index, int length, bool signed, bool descending)
     {
         const ulong HighLanes = 0xaa;
+        if (PreferDirectBuckets && !descending && length >= 256)
+        {
+            for (; index <= length - 32; index += 32)
+            {
+                nuint offset = (nuint)(index - 1) * 2;
+                var order = StrictlyOrderedWide(ref words, offset, signed)
+                    & StrictlyOrderedWide(ref words, offset + 8, signed)
+                    & StrictlyOrderedWide(ref words, offset + 16, signed)
+                    & StrictlyOrderedWide(ref words, offset + 24, signed)
+                    & StrictlyOrderedWide(ref words, offset + 32, signed)
+                    & StrictlyOrderedWide(ref words, offset + 40, signed)
+                    & StrictlyOrderedWide(ref words, offset + 48, signed)
+                    & StrictlyOrderedWide(ref words, offset + 56, signed);
+                if ((Vector512.ExtractMostSignificantBits(order) & HighLanes) != HighLanes)
+                    break;
+            }
+        }
+
         for (; index <= length - 8; index += 8)
         {
             nuint offset = (nuint)(index - 1) * 2;
@@ -943,6 +961,15 @@ public static partial class Sortz
                 return false;
 
         return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<ulong> StrictlyOrderedWide(ref ulong words, nuint offset, bool signed)
+    {
+        var a = Vector512.LoadUnsafe(ref words, offset);
+        var b = Vector512.LoadUnsafe(ref words, offset + 2);
+        return signed ? Vector512.LessThan(a.AsInt64(), b.AsInt64()).AsUInt64()
+            : Vector512.LessThan(a, b);
     }
 
     private static bool HasMixedWideOrder(ReadOnlySpan<Int128> values)

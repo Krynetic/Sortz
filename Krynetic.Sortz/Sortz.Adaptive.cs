@@ -189,6 +189,13 @@ public static partial class Sortz
         int length = values.Length;
         string? previous = data;
         bool descending = string.CompareOrdinal(previous, Unsafe.Add(ref data, length - 1)) > 0;
+        if (PreferDirectBuckets && length >= 4096 &&
+            CheckLatin1OrdinalPrefixes(ref data, length, descending) is bool ordered)
+        {
+            if (ordered && descending) values.Reverse();
+            return ordered;
+        }
+
         if (descending)
         {
             int i = 1;
@@ -267,6 +274,45 @@ public static partial class Sortz
             }
         }
         if (descending) values.Reverse();
+        return true;
+    }
+
+    private static bool? CheckLatin1OrdinalPrefixes(ref string? data, int length, bool descending)
+    {
+        string? previous = data;
+        if (previous is null || previous.Length < 8 || !TryLatin1OrdinalPrefix(previous, out ulong prior))
+            return null;
+
+        for (int index = 1; index < length; index++)
+        {
+            string? current = Unsafe.Add(ref data, index);
+            if (current is null || current.Length < 8 || !TryLatin1OrdinalPrefix(current, out ulong prefix))
+                return null;
+            if ((descending ? prior < prefix : prior > prefix) ||
+                (prior == prefix && (descending ? string.CompareOrdinal(previous, current) < 0
+                    : string.CompareOrdinal(previous, current) > 0)))
+                return false;
+            prior = prefix;
+            previous = current;
+        }
+
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryLatin1OrdinalPrefix(string value, out ulong prefix)
+    {
+        ref ushort data = ref Unsafe.As<char, ushort>(ref MemoryMarshal.GetReference(value.AsSpan()));
+        var chars = Vector128.LoadUnsafe(ref data);
+        if (Vector128.GreaterThanAny(chars, Vector128.Create((ushort)255)))
+        {
+            prefix = 0;
+            return false;
+        }
+
+        var indices = Vector128.Create((byte)14, 12, 10, 8, 6, 4, 2, 0,
+            0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80);
+        prefix = Ssse3.Shuffle(chars.AsByte(), indices).AsUInt64().ToScalar();
         return true;
     }
 
