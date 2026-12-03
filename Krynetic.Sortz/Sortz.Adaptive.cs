@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace Krynetic.Sortz;
 
@@ -21,22 +22,23 @@ public static partial class Sortz
 
         bool descending = data.CompareTo(Unsafe.Add(ref data, length - 1)) > 0;
         int i = 1;
-        if (typeof(T) == typeof(int) && Vector512.IsHardwareAccelerated &&
-            length > Vector512<int>.Count && length < 256)
+        if (Vector512.IsHardwareAccelerated && Vector512<T>.IsSupported && length > Vector512<T>.Count)
         {
-            var left = Vector512.LoadUnsafe(ref data);
-            var right = Vector512.LoadUnsafe(ref data, 1);
-            if (!(descending ? Vector512.GreaterThanOrEqualAll(left, right) : Vector512.LessThanOrEqualAll(left, right)))
-                return false;
+            if (!descending)
+                return IsOrderedVector512<T, AscendingOrder>(ref data, 1, length);
 
-            int next = Vector512<int>.Count + 1;
-            bool ordered = descending
-                ? IsOrderedVector512<T, DescendingOrder>(ref data, next, length)
-                : IsOrderedVector512<T, AscendingOrder>(ref data, next, length);
-            if (ordered && descending && reverseDescending)
-                ReverseNumeric32(MemoryMarshal.Cast<T, uint>(values));
-            return ordered;
+            int width = Vector512<T>.Count;
+            if (reverseDescending && length >= 2 * width &&
+                (Unsafe.SizeOf<T>() != 1 || Avx512Vbmi.IsSupported))
+                return TryReverseOrdered512(values);
+
+            if (!IsOrderedVector512<T, DescendingOrder>(ref data, 1, length))
+                return false;
+            if (reverseDescending)
+                values.Reverse();
+            return true;
         }
+
         // Reject disorder quickly without setting up vectors on random inputs.
         for (; i < Math.Min(length, 5); i++)
         {
@@ -44,43 +46,7 @@ public static partial class Sortz
             if (descending ? c < 0 : c > 0) return false;
         }
 
-        if (Vector512.IsHardwareAccelerated && Vector512<T>.IsSupported)
-        {
-            if (length >= 256)
-            {
-                bool ordered = descending
-                    ? IsOrderedVector512<T, DescendingOrder>(ref data, i, length)
-                    : IsOrderedVector512<T, AscendingOrder>(ref data, i, length);
-                if (ordered && descending && reverseDescending)
-                {
-                    if (Unsafe.SizeOf<T>() == sizeof(ulong))
-                        ReverseNumeric64(MemoryMarshal.Cast<T, ulong>(values));
-                    else if (typeof(T) == typeof(uint) || typeof(T) == typeof(int))
-                        ReverseNumeric32(MemoryMarshal.Cast<T, uint>(values));
-                    else
-                        values.Reverse();
-                }
-                return ordered;
-            }
-            int width = Vector512<T>.Count;
-            // Check the final overlapping vector rather than a scalar tail.
-            for (; i <= length - width; i += width)
-            {
-                var a = Vector512.LoadUnsafe(ref data, (nuint)(i - 1));
-                var b = Vector512.LoadUnsafe(ref data, (nuint)i);
-                if (!(descending ? Vector512.GreaterThanOrEqualAll(a, b) :
-                    Vector512.LessThanOrEqualAll(a, b))) return false;
-            }
-            if (i < length && length > width)
-            {
-                var a = Vector512.LoadUnsafe(ref data, (nuint)(length - width - 1));
-                var b = Vector512.LoadUnsafe(ref data, (nuint)(length - width));
-                if (!(descending ? Vector512.GreaterThanOrEqualAll(a, b) :
-                    Vector512.LessThanOrEqualAll(a, b))) return false;
-                i = length;
-            }
-        }
-        else if (Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported)
+        if (Vector256.IsHardwareAccelerated && Vector256<T>.IsSupported)
         {
             int width = Vector256<T>.Count;
             for (; i <= length - width; i += width)
@@ -114,40 +80,70 @@ public static partial class Sortz
         return true;
     }
 
-    private static void ReverseNumeric32(Span<uint> values)
+    private static bool TryReverseOrdered512<T>(Span<T> values)
+        where T : unmanaged, IComparable<T>
     {
-        const int Width = 16;
-        var indices = Vector512.Create(15u, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
-        ref uint data = ref MemoryMarshal.GetReference(values);
+        int width = Vector512<T>.Count;
         int left = 0, right = values.Length;
-        while (right - left >= 2 * Width)
+        ref T input = ref MemoryMarshal.GetReference(values);
+        for (; right - left >= 2 * width; left += width, right -= width)
         {
-            right -= Width;
-            var lower = Vector512.LoadUnsafe(ref data, (nuint)left);
-            var upper = Vector512.LoadUnsafe(ref data, (nuint)right);
-            Vector512.Shuffle(upper, indices).StoreUnsafe(ref data, (nuint)left);
-            Vector512.Shuffle(lower, indices).StoreUnsafe(ref data, (nuint)right);
-            left += Width;
+            int other = right - width;
+            var lower = Vector512.LoadUnsafe(ref input, (nuint)left);
+            var upper = Vector512.LoadUnsafe(ref input, (nuint)other);
+            if (!Vector512.GreaterThanOrEqualAll(lower, Vector512.LoadUnsafe(ref input, (nuint)(left + 1))) ||
+                !Vector512.GreaterThanOrEqualAll(Vector512.LoadUnsafe(ref input, (nuint)(other - 1)), upper))
+            {
+                RestoreReversedEnds(ref input, left, values.Length);
+                return false;
+            }
+
+            ReverseLanes(upper).StoreUnsafe(ref input, (nuint)left);
+            ReverseLanes(lower).StoreUnsafe(ref input, (nuint)other);
         }
+
+        for (int i = left + 1; i < right; i++)
+        {
+            if (Unsafe.Add(ref input, i - 1).CompareTo(Unsafe.Add(ref input, i)) < 0)
+            {
+                RestoreReversedEnds(ref input, left, values.Length);
+                return false;
+            }
+        }
+
         values[left..right].Reverse();
+        return true;
     }
 
-    private static void ReverseNumeric64(Span<ulong> values)
+    private static void RestoreReversedEnds<T>(ref T input, int reversed, int length) where T : unmanaged
     {
-        const int Width = 8;
-        var indices = Vector512.Create(7UL, 6, 5, 4, 3, 2, 1, 0);
-        ref ulong data = ref MemoryMarshal.GetReference(values);
-        int left = 0, right = values.Length;
-        while (right - left >= 2 * Width)
+        int width = Vector512<T>.Count;
+        for (int i = 0; i < reversed; i += width)
         {
-            right -= Width;
-            var lower = Vector512.LoadUnsafe(ref data, (nuint)left);
-            var upper = Vector512.LoadUnsafe(ref data, (nuint)right);
-            Vector512.Shuffle(upper, indices).StoreUnsafe(ref data, (nuint)left);
-            Vector512.Shuffle(lower, indices).StoreUnsafe(ref data, (nuint)right);
-            left += Width;
+            int j = length - width - i;
+            var a = Vector512.LoadUnsafe(ref input, (nuint)i);
+            var b = Vector512.LoadUnsafe(ref input, (nuint)j);
+            ReverseLanes(b).StoreUnsafe(ref input, (nuint)i);
+            ReverseLanes(a).StoreUnsafe(ref input, (nuint)j);
         }
-        values[left..right].Reverse();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<T> ReverseLanes<T>(Vector512<T> values) where T : unmanaged
+    {
+        if (Unsafe.SizeOf<T>() == 8)
+            return Vector512.Shuffle(values.AsUInt64(), Vector512.Create(7UL, 6, 5, 4, 3, 2, 1, 0)).As<ulong, T>();
+        if (Unsafe.SizeOf<T>() == 4)
+            return Vector512.Shuffle(values.AsUInt32(), Vector512.Create(15u, 14, 13, 12, 11, 10, 9, 8,
+                7, 6, 5, 4, 3, 2, 1, 0)).As<uint, T>();
+        if (Unsafe.SizeOf<T>() == 2)
+            return Vector512.Shuffle(values.AsUInt16(), Vector512.Create((ushort)31, 30, 29, 28, 27, 26, 25, 24,
+                23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8,
+                7, 6, 5, 4, 3, 2, 1, 0)).As<ushort, T>();
+        ReadOnlySpan<byte> indices = [63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48,
+            47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26,
+            25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+        return Vector512.Shuffle(values.AsByte(), Vector512.LoadUnsafe(ref MemoryMarshal.GetReference(indices))).As<byte, T>();
     }
 
     private readonly struct AscendingOrder;
@@ -277,7 +273,7 @@ public static partial class Sortz
     // Keep a monotonic subsequence and sort only the discarded elements.
     // Limit scratch to one eighth of the input; if the estimate was wrong,
     // reconstruct the permutation and let the existing radix path finish.
-    private static bool TrySparseRepair<T>(Span<T> values)
+    private static bool TrySparseRepair<T>(Span<T> values, bool allowCompaction = true)
         where T : unmanaged, IComparable<T>
     {
         int length = values.Length;
@@ -340,6 +336,15 @@ public static partial class Sortz
                 }
             }
         }
+
+#if NET10_0_OR_GREATER
+        if (allowCompaction && length is >= 1024 and <= 16384 && Avx512F.IsSupported &&
+            (typeof(T) == typeof(int) || typeof(T) == typeof(uint) ||
+             typeof(T) == typeof(long) || typeof(T) == typeof(ulong) ||
+             (Avx512Vbmi2.IsSupported && (typeof(T) == typeof(short) || typeof(T) == typeof(ushort)))) &&
+            TryCompactIntegerDisorder(values))
+            return true;
+#endif
 
         int capacity = length >> 3;
         T[]? rented = null;
@@ -474,72 +479,43 @@ public static partial class Sortz
 
             if (dropped == 0) return true;
             Sort(rejected[..dropped]);
-            // Backward merging cannot overwrite an unread kept element.
-            int left = kept - 1, right = dropped - 1, output = length - 1;
-            while (right >= 0)
+            MergeDisorderedKeys(values, kept, rejected[..dropped]);
+            return true;
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<T>.Shared.Return(rented);
+        }
+    }
+    private static void MergeDisorderedKeys<T>(Span<T> values, int kept, ReadOnlySpan<T> rejected)
+        where T : unmanaged, IComparable<T>
+    {
+        ref T data = ref MemoryMarshal.GetReference(values);
+        // Backward merging cannot overwrite an unread kept element.
+        int left = kept - 1, right = rejected.Length - 1, output = values.Length - 1;
+        while (right >= 0)
+        {
+            T key = rejected[right--];
+            // The JIT folds these type checks for each value-type instantiation.
+            if (typeof(T) == typeof(short) || typeof(T) == typeof(ushort) ||
+                typeof(T) == typeof(int) || typeof(T) == typeof(uint) ||
+                typeof(T) == typeof(long) || typeof(T) == typeof(ulong) ||
+                typeof(T) == typeof(nint) || typeof(T) == typeof(nuint) ||
+                typeof(T) == typeof(float) || typeof(T) == typeof(double) ||
+                typeof(T) == typeof(Int128) || typeof(T) == typeof(UInt128))
             {
-                T key = rejected[right--];
-                // The JIT folds these type checks for each value-type instantiation.
-                if (typeof(T) == typeof(short) || typeof(T) == typeof(ushort) ||
-                    typeof(T) == typeof(int) || typeof(T) == typeof(uint) ||
-                    typeof(T) == typeof(long) || typeof(T) == typeof(ulong) ||
-                    typeof(T) == typeof(nint) || typeof(T) == typeof(nuint) ||
-                    typeof(T) == typeof(float) || typeof(T) == typeof(double) ||
-                    typeof(T) == typeof(Int128) || typeof(T) == typeof(UInt128))
+                if (left >= 0 && Unsafe.Add(ref data, left).CompareTo(key) > 0)
                 {
-                    if (left >= 0 && Unsafe.Add(ref data, left).CompareTo(key) > 0)
+                    // Size-specific lookback: amortize one cache-line move
+                    // for narrow/wide keys, preserving the measured 32/64-bit path.
+                    int probe = Unsafe.SizeOf<T>() <= 2 ? 16 : Unsafe.SizeOf<T>() >= 16 ? 4 : 8;
+                    if (left >= probe - 1 && Unsafe.Add(ref data, left - probe + 1).CompareTo(key) > 0)
                     {
-                        // Size-specific lookback: amortize one cache-line move
-                        // for narrow/wide keys, preserving the measured 32/64-bit path.
-                        int probe = Unsafe.SizeOf<T>() <= 2 ? 16 : Unsafe.SizeOf<T>() >= 16 ? 4 : 8;
-                        if (left >= probe - 1 && Unsafe.Add(ref data, left - probe + 1).CompareTo(key) > 0)
-                        {
-                            int hi = left - probe + 1;
-                            int step = probe;
-                            while (step <= left && Unsafe.Add(ref data, left - step).CompareTo(key) > 0)
-                            {
-                                hi = left - step;
-                                if (step > left / 2) { step = left + 1; break; }
-                                step <<= 1;
-                            }
-
-                            int lo = Math.Max(0, left - step + 1);
-                            while (lo < hi)
-                            {
-                                int mid = lo + ((hi - lo) >> 1);
-                                if (Unsafe.Add(ref data, mid).CompareTo(key) <= 0) lo = mid + 1;
-                                else hi = mid;
-                            }
-
-                            int count = left - lo + 1;
-                            values.Slice(lo, count).CopyTo(values.Slice(output - count + 1, count));
-                            output -= count;
-                            left = lo - 1;
-                        }
-                        else
-                        {
-                            do
-                            {
-                                Unsafe.Add(ref data, output--) = Unsafe.Add(ref data, left--);
-                            } while (left >= 0 && Unsafe.Add(ref data, left).CompareTo(key) > 0);
-                        }
-                    }
-                }
-                else
-                {
-                    int moved = 0;
-                    while (left >= 0 && moved < 8 && Unsafe.Add(ref data, left).CompareTo(key) > 0)
-                    {
-                        Unsafe.Add(ref data, output--) = Unsafe.Add(ref data, left--);
-                        moved++;
-                    }
-
-                    // Gallop across long runs, then move them with one memmove.
-                    if (moved == 8 && left >= 0 && Unsafe.Add(ref data, left).CompareTo(key) > 0)
-                    {
-                        int hi = left + 1, step = 1;
+                        int hi = left - probe + 1;
+                        int step = probe;
                         while (step <= left && Unsafe.Add(ref data, left - step).CompareTo(key) > 0)
                         {
+                            hi = left - step;
                             if (step > left / 2) { step = left + 1; break; }
                             step <<= 1;
                         }
@@ -555,16 +531,137 @@ public static partial class Sortz
                         int count = left - lo + 1;
                         values.Slice(lo, count).CopyTo(values.Slice(output - count + 1, count));
                         output -= count;
-                        left -= count;
+                        left = lo - 1;
+                    }
+                    else
+                    {
+                        do
+                        {
+                            Unsafe.Add(ref data, output--) = Unsafe.Add(ref data, left--);
+                        } while (left >= 0 && Unsafe.Add(ref data, left).CompareTo(key) > 0);
                     }
                 }
-                Unsafe.Add(ref data, output--) = key;
             }
-            return true;
-        }
-        finally
-        {
-            if (rented is not null) ArrayPool<T>.Shared.Return(rented);
+            else
+            {
+                int moved = 0;
+                while (left >= 0 && moved < 8 && Unsafe.Add(ref data, left).CompareTo(key) > 0)
+                {
+                    Unsafe.Add(ref data, output--) = Unsafe.Add(ref data, left--);
+                    moved++;
+                }
+
+                // Gallop across long runs, then move them with one memmove.
+                if (moved == 8 && left >= 0 && Unsafe.Add(ref data, left).CompareTo(key) > 0)
+                {
+                    int hi = left + 1, step = 1;
+                    while (step <= left && Unsafe.Add(ref data, left - step).CompareTo(key) > 0)
+                    {
+                        if (step > left / 2) { step = left + 1; break; }
+                        step <<= 1;
+                    }
+
+                    int lo = Math.Max(0, left - step + 1);
+                    while (lo < hi)
+                    {
+                        int mid = lo + ((hi - lo) >> 1);
+                        if (Unsafe.Add(ref data, mid).CompareTo(key) <= 0) lo = mid + 1;
+                        else hi = mid;
+                    }
+
+                    int count = left - lo + 1;
+                    values.Slice(lo, count).CopyTo(values.Slice(output - count + 1, count));
+                    output -= count;
+                    left -= count;
+                }
+            }
+            Unsafe.Add(ref data, output--) = key;
         }
     }
+
+#if NET10_0_OR_GREATER
+    private static bool TryCompactIntegerDisorder<T>(Span<T> values) where T : unmanaged, IComparable<T>
+    {
+        int length = values.Length;
+        int width = Vector512<T>.Count;
+        int maximumRejected = length >> 2;
+        T[]? rented = null;
+        Span<T> ordered = length * Unsafe.SizeOf<T>() <= 32768 ? stackalloc T[length] :
+            (rented = ArrayPool<T>.Shared.Rent(length)).AsSpan(0, length);
+        Span<T> rejected = stackalloc T[maximumRejected + width];
+        try
+        {
+            ref T source = ref MemoryMarshal.GetReference(values);
+            ref T good = ref MemoryMarshal.GetReference(ordered);
+            ref T bad = ref MemoryMarshal.GetReference(rejected);
+            int kept = 0, dropped = 0;
+            if (source.CompareTo(Unsafe.Add(ref source, 1)) <= 0) Unsafe.Add(ref good, kept++) = source;
+            else Unsafe.Add(ref bad, dropped++) = source;
+
+            int i = 1;
+            for (; i < length - width; i += width)
+            {
+                var current = Vector512.LoadUnsafe(ref source, (nuint)i);
+                var left = Vector512.LoadUnsafe(ref source, (nuint)(i - 1));
+                var right = Vector512.LoadUnsafe(ref source, (nuint)(i + 1));
+                var mask = Vector512.GreaterThan(left, current) | Vector512.GreaterThan(current, right);
+                int rejectedCount = Vector512.CountWhereAllBitsSet(mask);
+                if (dropped + rejectedCount > maximumRejected)
+                    return false;
+                if (rejectedCount == 0)
+                {
+                    current.StoreUnsafe(ref good, (nuint)kept);
+                }
+                else if (Unsafe.SizeOf<T>() == sizeof(ushort))
+                {
+                    Avx512Vbmi2.Compress(Vector512<ushort>.Zero, (~mask).AsUInt16(), current.AsUInt16())
+                        .As<ushort, T>().StoreUnsafe(ref good, (nuint)kept);
+                    Avx512Vbmi2.Compress(Vector512<ushort>.Zero, mask.AsUInt16(), current.AsUInt16())
+                        .As<ushort, T>().StoreUnsafe(ref bad, (nuint)dropped);
+                }
+                else if (Unsafe.SizeOf<T>() == sizeof(int))
+                {
+                    Avx512F.Compress(Vector512<uint>.Zero, (~mask).AsUInt32(), current.AsUInt32())
+                        .As<uint, T>().StoreUnsafe(ref good, (nuint)kept);
+                    Avx512F.Compress(Vector512<uint>.Zero, mask.AsUInt32(), current.AsUInt32())
+                        .As<uint, T>().StoreUnsafe(ref bad, (nuint)dropped);
+                }
+                else
+                {
+                    Avx512F.Compress(Vector512<ulong>.Zero, (~mask).AsUInt64(), current.AsUInt64())
+                        .As<ulong, T>().StoreUnsafe(ref good, (nuint)kept);
+                    Avx512F.Compress(Vector512<ulong>.Zero, mask.AsUInt64(), current.AsUInt64())
+                        .As<ulong, T>().StoreUnsafe(ref bad, (nuint)dropped);
+                }
+                kept += width - rejectedCount;
+                dropped += rejectedCount;
+            }
+            for (; i < length; i++)
+            {
+                T key = Unsafe.Add(ref source, i);
+                if (Unsafe.Add(ref source, i - 1).CompareTo(key) <= 0 &&
+                    (i + 1 == length || key.CompareTo(Unsafe.Add(ref source, i + 1)) <= 0))
+                    Unsafe.Add(ref good, kept++) = key;
+                else
+                {
+                    if (dropped == maximumRejected) return false;
+                    Unsafe.Add(ref bad, dropped++) = key;
+                }
+            }
+
+            var retained = ordered[..kept];
+            if (!IsOrderedVector512<T, AscendingOrder>(ref good, 1, kept) &&
+                !TrySparseRepair(retained, allowCompaction: false))
+                return false;
+
+            var outliers = rejected[..dropped];
+            Sort(outliers);
+            retained.CopyTo(values);
+            MergeDisorderedKeys(values, kept, outliers);
+            return true;
+        }
+        finally { if (rented is not null) ArrayPool<T>.Shared.Return(rented); }
+    }
+#endif
+
 }

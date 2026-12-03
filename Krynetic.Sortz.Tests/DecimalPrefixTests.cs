@@ -28,6 +28,28 @@ public sealed class DecimalPrefixTests
         Assert.Equal(expected, values);
     }
 
+    [Fact]
+    public void CompactPrefixPreservesCoefficientsNearHighWordBoundaries()
+    {
+        var random = new Random(11);
+        decimal[] values = Enumerable.Range(0, 2048).Select(i =>
+        {
+            int boundary = i % 2 == 0 ? 54_210_108 : 542_101_086;
+            int high = boundary + random.Next(-2, 3);
+            int low = (int)random.NextInt64(int.MinValue, (long)int.MaxValue + 1);
+            int middle = (int)random.NextInt64(int.MinValue, (long)int.MaxValue + 1);
+            return new decimal(low, middle, high, random.Next(2) == 0, (byte)random.Next(29));
+        }).ToArray();
+        decimal[] expected = (decimal[])values.Clone();
+        Array.Sort(expected);
+
+        Sortz.Sort(values.AsSpan());
+
+        Assert.Equal(expected, values);
+        Assert.Equal(expected.Select(value => string.Join(",", decimal.GetBits(value))).Order(),
+            values.Select(value => string.Join(",", decimal.GetBits(value))).Order());
+    }
+
     [Theory]
     [InlineData(128)]
     [InlineData(1024)]

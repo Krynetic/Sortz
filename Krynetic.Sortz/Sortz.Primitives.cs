@@ -174,7 +174,24 @@ public static partial class Sortz
             Unsafe.Add(ref h, Unsafe.Add(ref data, index) ^ sign)++;
 
         int offset = 0;
-        for (int i = 0; i < 256; i++)
+        int bucket = 0;
+        if (striped && PreferDirectBuckets)
+        {
+            for (; bucket < 256 && offset <= values.Length - 64; bucket++)
+            {
+                int frequency = Unsafe.Add(ref h, bucket) + Unsafe.Add(ref h, bucket + 256)
+                    + Unsafe.Add(ref h, bucket + 512) + Unsafe.Add(ref h, bucket + 768);
+                // Later buckets overwrite any excess bytes in the last cache line.
+                byte value = (byte)(bucket ^ sign);
+                if (frequency <= 64)
+                    Vector512.Create(value).StoreUnsafe(ref data, (nuint)offset);
+                else
+                    values.Slice(offset, frequency).Fill(value);
+                offset += frequency;
+            }
+        }
+
+        for (int i = bucket; i < 256; i++)
         {
             int frequency = Unsafe.Add(ref h, i);
             if (striped)
@@ -312,6 +329,10 @@ public static partial class Sortz
             var laneKeys = Vector512.Create((ushort)0, 1, 2, 3, 4, 5, 6, 7,
                 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
                 24, 25, 26, 27, 28, 29, 30, 31);
+            var duplicateLower = Vector512.Create((ushort)0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7,
+                8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15);
+            var duplicateUpper = duplicateLower + Vector512.Create((ushort)16);
+            var occurrence = Vector512.Create(0x0001_0000u).AsUInt16();
 #endif
             for (int bucket = 0; bucket < Size; bucket += Vector512<ushort>.Count)
             {
@@ -319,7 +340,8 @@ public static partial class Sortz
                 uint occupied = ~(uint)Vector512.ExtractMostSignificantBits(
                     Vector512.Equals(frequencies, Vector512<ushort>.Zero));
 #if NET10_0_OR_GREATER
-                if (Avx512Vbmi2.IsSupported && occupied != 0 && offset <= values.Length - Vector512<ushort>.Count &&
+                if (occupied == 0) continue;
+                if (Avx512Vbmi2.IsSupported && offset <= values.Length - Vector512<ushort>.Count &&
                     !Vector512.GreaterThanAny(frequencies, Vector512.Create((ushort)1)))
                 {
                     // Subsequent buckets replace the unused lanes of this store.
@@ -327,6 +349,20 @@ public static partial class Sortz
                     var mask = ~Vector512.Equals(frequencies, Vector512<ushort>.Zero);
                     Avx512Vbmi2.Compress(Vector512<ushort>.Zero, mask, keys).StoreUnsafe(ref output, (nuint)offset);
                     offset += BitOperations.PopCount(occupied);
+                    continue;
+                }
+                if (Avx512Vbmi2.IsSupported && offset <= values.Length - 64 &&
+                    !Vector512.GreaterThanAny(frequencies, Vector512.Create((ushort)2)))
+                {
+                    var lo = Vector512.GreaterThan(Vector512.Shuffle(frequencies, duplicateLower), occurrence);
+                    var hi = Vector512.GreaterThan(Vector512.Shuffle(frequencies, duplicateUpper), occurrence);
+                    var start = Vector512.Create((ushort)bucket);
+                    Avx512Vbmi2.Compress(Vector512<ushort>.Zero, lo, duplicateLower + start)
+                        .StoreUnsafe(ref output, (nuint)offset);
+                    offset += Vector512.CountWhereAllBitsSet(lo);
+                    Avx512Vbmi2.Compress(Vector512<ushort>.Zero, hi, duplicateUpper + start)
+                        .StoreUnsafe(ref output, (nuint)offset);
+                    offset += Vector512.CountWhereAllBitsSet(hi);
                     continue;
                 }
 #endif
@@ -377,6 +413,8 @@ public static partial class Sortz
             SimdSort.SortInt64_128(MemoryMarshal.Cast<long, ulong>(values));
             return;
         }
+        if (values.Length is >= 768 and <= 2048 && PreferDirectBuckets && TrySortDirectBuckets(values))
+            return;
         // High-digit distribution avoids the large register network when
         // the input is sufficiently dispersed. Skewed inputs fall back.
         if (values.Length is >= 512 and <= 2048)
@@ -385,7 +423,7 @@ public static partial class Sortz
             XorKeys(keys, 0x8000000000000000UL);
             try
             {
-                if (!TryBucketUInt64(keys))
+                if (!TryBucketInteger(keys))
                     SortPrimitiveUInt64(keys);
             }
             finally { XorKeys(keys, 0x8000000000000000UL); }
@@ -406,47 +444,73 @@ public static partial class Sortz
         if (values.Length is >= 64 and <= 128 && Vector512.IsHardwareAccelerated &&
             TryRepairSmallInteger(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
-        if (values.Length is >= 512 and <= 2048 && TryBucketUInt64(values)) return;
+        if (values.Length is >= 768 and <= 2048 && PreferDirectBuckets && TrySortDirectBuckets(values))
+            return;
+        if (values.Length is >= 512 and <= 2048 && TryBucketInteger(values)) return;
         SortPrimitiveUInt64(values);
+    }
+
+    // The early scatter wins on AMD AVX-512. Xeon measurements favor the
+    // existing packed projection and LSD radix paths at these sizes.
+    private static readonly bool PreferHighDigitBuckets = DetectAmdAvx512();
+
+    private static bool DetectAmdAvx512()
+    {
+        if (!Avx512F.IsSupported)
+            return false;
+
+        var vendor = X86Base.CpuId(0, 0);
+        // CPUID returns "AuthenticAMD" in EBX, EDX, ECX order.
+        return vendor.Ebx == 0x68747541 && vendor.Edx == 0x69746e65 && vendor.Ecx == 0x444d4163;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void SortPrimitiveUInt64(Span<ulong> values)
     {
-        if (values.Length is >= 4096 and <= 65536 &&
-            (TryProjectedCompact(values, Comparer<ulong>.Default, false) || TryBucketUInt64(values)))
+        if (values.Length is >= 8192 and <= 16384 && PreferDirectBuckets && TrySortDirectBuckets(values))
             return;
-        if (values.Length is > 65536 and <= 262144 && TryBucketUInt64(values))
+
+        if (values.Length is >= 4096 and <= 65536)
+        {
+            bool bucketFirst = values.Length <= 16384 && PreferHighDigitBuckets;
+            if ((bucketFirst && TryBucketInteger(values)) ||
+                TryProjectedCompact(values, Comparer<ulong>.Default, false) ||
+                (!bucketFirst && TryBucketInteger(values)))
+                return;
+        }
+        if (values.Length is > 65536 and <= 262144 && TryBucketInteger(values))
             return;
         SortUInt64(values);
     }
 
     // A single high-digit scatter, then exact local sorting into the original
     // destination. Reject dense/skewed distributions before touching the input.
-    private static bool TryBucketUInt64(Span<ulong> values)
+    private static bool TryBucketInteger<T>(Span<T> values)
+        where T : unmanaged, IBinaryInteger<T>
     {
         int length = values.Length;
         int width = Math.Clamp(BitOperations.Log2((uint)length) - 1, 9, length > 65536 ? 14 : 13);
-        int buckets = 1 << width, shift = 64 - width;
+        int buckets = 1 << width, shift = Unsafe.SizeOf<T>() * 8 - width;
+        int sign = typeof(T) == typeof(int) || typeof(T) == typeof(Int128) ? buckets >> 1 : 0;
         Span<int> counts = stackalloc int[buckets];
         counts.Clear();
         ref int h = ref MemoryMarshal.GetReference(counts);
-        ref ulong input = ref MemoryMarshal.GetReference(values);
+        ref T input = ref MemoryMarshal.GetReference(values);
         for (int i = 0; i < length; i++)
-            if (++Unsafe.Add(ref h, (int)(Unsafe.Add(ref input, i) >> shift)) > 48)
+            if (++Unsafe.Add(ref h, (int.CreateTruncating(Unsafe.Add(ref input, i) >>> shift) ^ sign)) > 48)
                 return false;
 
         PrefixPrimitive(counts);
-        ulong[]? rented = null;
-        Span<ulong> scratch = length <= 8192 ? stackalloc ulong[length] :
-            (rented = ArrayPool<ulong>.Shared.Rent(length)).AsSpan(0, length);
+        T[]? rented = null;
+        Span<T> scratch = length <= 65536 / Unsafe.SizeOf<T>() ? stackalloc T[length] :
+            (rented = ArrayPool<T>.Shared.Rent(length)).AsSpan(0, length);
         try
         {
-            ref ulong output = ref MemoryMarshal.GetReference(scratch);
+            ref T output = ref MemoryMarshal.GetReference(scratch);
             for (int i = 0; i < length; i++)
             {
-                ulong x = Unsafe.Add(ref input, i);
-                Unsafe.Add(ref output, Unsafe.Add(ref h, (int)(x >> shift))++) = x;
+                T x = Unsafe.Add(ref input, i);
+                Unsafe.Add(ref output, Unsafe.Add(ref h, (int.CreateTruncating(x >>> shift) ^ sign))++) = x;
             }
 
             int start = 0;
@@ -454,34 +518,34 @@ public static partial class Sortz
             {
                 int end = Unsafe.Add(ref h, b), size = end - start;
                 if (size == 0) continue;
-                ref ulong src = ref Unsafe.Add(ref output, start);
-                ref ulong dst = ref Unsafe.Add(ref input, start);
-                ulong a = src;
+                ref T src = ref Unsafe.Add(ref output, start);
+                ref T dst = ref Unsafe.Add(ref input, start);
+                T a = src;
                 if (size == 1) dst = a;
                 else if (size == 2)
                 {
-                    ulong z = Unsafe.Add(ref src, 1);
-                    dst = Math.Min(a, z);
-                    Unsafe.Add(ref dst, 1) = Math.Max(a, z);
+                    T z = Unsafe.Add(ref src, 1);
+                    dst = T.Min(a, z);
+                    Unsafe.Add(ref dst, 1) = T.Max(a, z);
                 }
                 else if (size == 3)
                 {
-                    ulong z = Unsafe.Add(ref src, 1), d = Unsafe.Add(ref src, 2);
-                    ExchangeUInt64(ref a, ref z);
-                    ExchangeUInt64(ref z, ref d);
-                    ExchangeUInt64(ref a, ref z);
+                    T z = Unsafe.Add(ref src, 1), d = Unsafe.Add(ref src, 2);
+                    ExchangeInteger(ref a, ref z);
+                    ExchangeInteger(ref z, ref d);
+                    ExchangeInteger(ref a, ref z);
                     dst = a;
                     Unsafe.Add(ref dst, 1) = z;
                     Unsafe.Add(ref dst, 2) = d;
                 }
                 else if (size == 4)
                 {
-                    ulong z = Unsafe.Add(ref src, 1), d = Unsafe.Add(ref src, 2), e = Unsafe.Add(ref src, 3);
-                    ExchangeUInt64(ref a, ref z);
-                    ExchangeUInt64(ref d, ref e);
-                    ExchangeUInt64(ref a, ref d);
-                    ExchangeUInt64(ref z, ref e);
-                    ExchangeUInt64(ref z, ref d);
+                    T z = Unsafe.Add(ref src, 1), d = Unsafe.Add(ref src, 2), e = Unsafe.Add(ref src, 3);
+                    ExchangeInteger(ref a, ref z);
+                    ExchangeInteger(ref d, ref e);
+                    ExchangeInteger(ref a, ref d);
+                    ExchangeInteger(ref z, ref e);
+                    ExchangeInteger(ref z, ref d);
                     dst = a;
                     Unsafe.Add(ref dst, 1) = z;
                     Unsafe.Add(ref dst, 2) = d;
@@ -492,7 +556,7 @@ public static partial class Sortz
                     dst = a;
                     for (int i = 1; i < size; i++)
                     {
-                        ulong x = Unsafe.Add(ref src, i);
+                        T x = Unsafe.Add(ref src, i);
                         int j = i;
                         while (j > 0 && Unsafe.Add(ref dst, j - 1) > x)
                         {
@@ -506,15 +570,15 @@ public static partial class Sortz
             }
             return true;
         }
-        finally { if (rented is not null) ArrayPool<ulong>.Shared.Return(rented); }
+        finally { if (rented is not null) ArrayPool<T>.Shared.Return(rented); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void ExchangeUInt64(ref ulong a, ref ulong b)
+    private static void ExchangeInteger<T>(ref T a, ref T b) where T : unmanaged, IBinaryInteger<T>
     {
-        ulong x = a, y = b;
-        a = Math.Min(x, y);
-        b = Math.Max(x, y);
+        T x = a, y = b;
+        a = T.Min(x, y);
+        b = T.Max(x, y);
     }
 
     private static void SortNativeInt(Span<nint> values)
@@ -609,15 +673,64 @@ public static partial class Sortz
         }
 
         ref ushort bits = ref Unsafe.As<Half, ushort>(ref data);
-        int last = length - Vector512<ushort>.Count - 1;
-        for (int offset = 0; ; offset = Math.Min(offset + Vector512<ushort>.Count, last))
+        int start = 0, end = length;
+        if (descending)
         {
-            var left = HalfComparisonKeys(Vector512.LoadUnsafe(ref bits, (nuint)offset));
-            var right = HalfComparisonKeys(Vector512.LoadUnsafe(ref bits, (nuint)(offset + 1)));
-            if (descending ? Vector512.LessThanAny(left, right) : Vector512.GreaterThanAny(left, right))
-                return false;
+            if (Half.IsNaN(Unsafe.Add(ref data, end - 1)))
+            {
+                while (end >= 32)
+                {
+                    uint numeric = (uint)Vector512.ExtractMostSignificantBits(
+                        ~HalfNaNMask(Vector512.LoadUnsafe(ref bits, (nuint)(end - 32))));
+                    if (numeric != 0)
+                    {
+                        end -= BitOperations.LeadingZeroCount(numeric);
+                        break;
+                    }
+                    end -= 32;
+                }
+                while (end > 0 && Half.IsNaN(Unsafe.Add(ref data, end - 1))) end--;
+            }
+        }
+        else if (Half.IsNaN(data))
+        {
+            while (start <= end - 32)
+            {
+                uint numeric = (uint)Vector512.ExtractMostSignificantBits(
+                    ~HalfNaNMask(Vector512.LoadUnsafe(ref bits, (nuint)start)));
+                if (numeric != 0)
+                {
+                    start += BitOperations.TrailingZeroCount(numeric);
+                    break;
+                }
+                start += 32;
+            }
+            while (start < end && Half.IsNaN(Unsafe.Add(ref data, start))) start++;
+        }
 
-            if (offset == last) break;
+        if (start < end && (Half.IsNaN(Unsafe.Add(ref data, start)) || Half.IsNaN(Unsafe.Add(ref data, end - 1))))
+            return false;
+
+        int width = Vector512<ushort>.Count;
+        int last = end - width - 1;
+        if (last < start)
+        {
+            for (int i = start + 1; i < end; i++)
+            {
+                int comparison = Unsafe.Add(ref data, i - 1).CompareTo(Unsafe.Add(ref data, i));
+                if (descending ? comparison < 0 : comparison > 0) return false;
+            }
+        }
+        else
+        {
+            for (int offset = start; ; offset = Math.Min(offset + width, last))
+            {
+                var left = HalfNumericKeys(Vector512.LoadUnsafe(ref bits, (nuint)offset));
+                var right = HalfNumericKeys(Vector512.LoadUnsafe(ref bits, (nuint)(offset + 1)));
+                if (descending ? Vector512.LessThanAny(left, right) : Vector512.GreaterThanAny(left, right))
+                    return false;
+                if (offset == last) break;
+            }
         }
 
         if (descending) values.Reverse();
@@ -625,16 +738,12 @@ public static partial class Sortz
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector512<ushort> HalfComparisonKeys(Vector512<ushort> bits)
-    {
-        var sign = Vector512.Create((ushort)0x8000);
-        var magnitude = bits & Vector512.Create((ushort)0x7fff);
-        var keys = bits ^ ((bits.AsInt16() >> 15).AsUInt16() | sign);
-        // CompareTo treats all NaNs as equal and orders them first. Both
-        // signs of zero also compare equal. The input bits stay untouched.
-        keys = Vector512.ConditionalSelect(Vector512.Equals(magnitude, Vector512<ushort>.Zero), sign, keys);
-        return Vector512.AndNot(keys, Vector512.GreaterThan(magnitude, Vector512.Create((ushort)0x7c00)));
-    }
+    private static Vector512<ushort> HalfNaNMask(Vector512<ushort> bits) =>
+        Vector512.GreaterThan(bits & Vector512.Create((ushort)0x7fff), Vector512.Create((ushort)0x7c00));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector512<ushort> HalfNumericKeys(Vector512<ushort> bits) =>
+        bits ^ ((bits.AsInt16() >> 15).AsUInt16() | Vector512.Create((ushort)0x8000));
 
     private static void SortHalf(Span<Half> values)
     {
@@ -758,6 +867,9 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
+        if (descending)
+            return TryReverseOrderedWide(values);
+
         ref ulong words = ref Unsafe.As<Int128, ulong>(ref data);
         if (!IsOrderedWideBlocks(ref words, ref i, length, signed: true, descending))
             return false;
@@ -768,7 +880,6 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
-        if (descending) ReverseWide(values);
         return true;
     }
 
@@ -788,6 +899,9 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
+        if (descending)
+            return TryReverseOrderedWide(values);
+
         ref ulong words = ref Unsafe.As<UInt128, ulong>(ref data);
         if (!IsOrderedWideBlocks(ref words, ref i, length, signed: false, descending))
             return false;
@@ -798,7 +912,6 @@ public static partial class Sortz
             if (descending ? a < b : a > b) return false;
         }
 
-        if (descending) ReverseWide(values);
         return true;
     }
 
@@ -832,11 +945,24 @@ public static partial class Sortz
         return true;
     }
 
+    private static bool HasMixedWideOrder(ReadOnlySpan<Int128> values)
+    {
+        int down = 0;
+        for (int i = 1; i <= 8; i++)
+            down += values[i - 1] > values[i] ? 1 : 0;
+        return down is >= 3 and <= 5;
+    }
+
     private static void SortInt128(Span<Int128> values)
     {
         if (TryOrderedInt128(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
+        if (values.Length is >= 96 and <= 256 && PreferDirectBuckets &&
+            HasMixedWideOrder(values) && TrySortDirectBuckets(values)) return;
+        if (values.Length is >= 768 and <= 2048 && PreferDirectBuckets && TrySortDirectBuckets(values)) return;
+        if (values.Length is >= 8192 and <= 16384 && PreferDirectBuckets && TrySortDirectBuckets(values)) return;
+        if (values.Length is >= 4096 and <= 16384 && PreferHighDigitBuckets && TryBucketInteger(values)) return;
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<Int128>.Default, true)) return;
         if (values.Length <= 1048576 && TryProjected128(values, Comparer<Int128>.Default, true)) return;
         var bits = MemoryMarshal.Cast<Int128, UInt128>(values);
@@ -853,6 +979,10 @@ public static partial class Sortz
             BitConverter.IsLittleEndian && TryRepairSmallWide(values)) return;
         if (values.Length >= 256 && TrySparseRepair(values)) return;
         if (values.Length <= 32) { InsertionInteger(values); return; }
+        if (values.Length is >= 96 and <= 256 && PreferDirectBuckets && TrySortDirectBuckets(values)) return;
+        if (values.Length is >= 768 and <= 2048 && PreferDirectBuckets && TrySortDirectBuckets(values)) return;
+        if (values.Length is >= 8192 and <= 16384 && PreferDirectBuckets && TrySortDirectBuckets(values)) return;
+        if (values.Length is >= 4096 and <= 16384 && PreferHighDigitBuckets && TryBucketInteger(values)) return;
         if (values.Length <= 65536 && TryProjectedCompact(values, Comparer<UInt128>.Default, false)) return;
         if (values.Length <= 1048576 && TryProjected128(values, Comparer<UInt128>.Default, false)) return;
         SortRadix128(values);
@@ -942,7 +1072,9 @@ public static partial class Sortz
             uint first = 0, varying = 0;
             Span<int> parts = stackalloc int[4];
             int index = 0;
-            if (typeof(T) == typeof(decimal) && length >= 8192 &&
+            bool compactDecimal = typeof(T) == typeof(decimal) &&
+                (length < 8192 || HasSparseDecimalDisorder(MemoryMarshal.Cast<T, decimal>(values)));
+            if (compactDecimal && length >= 8192 &&
                 TryParallelDecimalProjection(MemoryMarshal.Cast<T, decimal>(values),
                     keys, indexMask, out first, out varying))
                 index = length;
@@ -994,7 +1126,9 @@ public static partial class Sortz
             for (; index < length; index++)
             {
                 uint high = typeof(T) == typeof(decimal)
-                    ? (uint)(DecimalPrefix(Unsafe.As<T, decimal>(ref Unsafe.Add(ref input, index)), parts) >> 32)
+                    ? compactDecimal
+                        ? CompactDecimalPrefix(Unsafe.As<T, decimal>(ref Unsafe.Add(ref input, index)), parts)
+                        : (uint)(DecimalPrefix(Unsafe.As<T, decimal>(ref Unsafe.Add(ref input, index)), parts) >> 32)
                     : typeof(T) == typeof(ulong)
                         ? (uint)(Unsafe.As<T, ulong>(ref Unsafe.Add(ref input, index)) >> 32)
                         : (uint)(Unsafe.As<T, UInt128>(ref Unsafe.Add(ref input, index)) >> 96);
@@ -1121,11 +1255,45 @@ public static partial class Sortz
         ((UInt128)5421010862UL << 64) | 7886392056514347008UL
     ];
 
+    // The highest 96-bit coefficients need at most one decimal shift.
+    // The compact key only uses the high word of the normalized coefficient.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint CompactDecimalPrefix(decimal value, Span<int> parts)
+    {
+        decimal.GetBits(value, parts);
+        uint high = (uint)parts[2];
+        const uint Power28High = 542_101_086; // High word of 10^28.
+        const uint Power27High = 54_210_108; // High word of 10^27.
+        if (high > Power27High && high != Power28High)
+        {
+            int digits = 29;
+            ulong normalizedHigh = high;
+            if (high < Power28High)
+            {
+                ulong low = (uint)parts[0] | ((ulong)(uint)parts[1] << 32);
+                normalizedHigh = high * 10UL + Math.BigMul(low, 10UL, out _);
+                digits = 28;
+            }
+
+            int flags = parts[3];
+            int exponent = digits - ((flags >> 16) & 255) + 28;
+            uint key = 0x80000000u | ((uint)exponent << 25) | (uint)(normalizedHigh >> 8);
+            return flags < 0 ? ~key : key;
+        }
+
+        return (uint)(DecimalPrefixFromBits(parts) >> 32);
+    }
+
     // Normalize a decimal coefficient to 29 digits and encode its decimal
     // exponent. Equal numeric values have the same prefix regardless of scale.
     private static ulong DecimalPrefix(decimal value, Span<int> parts)
     {
         decimal.GetBits(value, parts);
+        return DecimalPrefixFromBits(parts);
+    }
+
+    private static ulong DecimalPrefixFromBits(ReadOnlySpan<int> parts)
+    {
         ulong low = (uint)parts[0] | ((ulong)(uint)parts[1] << 32);
         uint high = (uint)parts[2];
         if ((low | high) == 0) return 0x8000000000000000UL;
@@ -1198,9 +1366,33 @@ public static partial class Sortz
         public int Compare(decimal x, decimal y) => decimal.Compare(x, y);
     }
 
+    private static bool TryOrderedDecimal(Span<decimal> values)
+    {
+        ref decimal source = ref MemoryMarshal.GetReference(values);
+        int i = 1, order = 0;
+        while (i < values.Length &&
+            (order = decimal.Compare(Unsafe.Add(ref source, i - 1), Unsafe.Add(ref source, i))) == 0)
+            i++;
+
+        if (order > 0)
+        {
+            for (++i; i < values.Length; i++)
+                if (decimal.Compare(Unsafe.Add(ref source, i - 1), Unsafe.Add(ref source, i)) < 0)
+                    return false;
+            values.Reverse();
+        }
+        else
+        {
+            for (++i; i < values.Length; i++)
+                if (decimal.Compare(Unsafe.Add(ref source, i - 1), Unsafe.Add(ref source, i)) > 0)
+                    return false;
+        }
+        return true;
+    }
+
     private static void SortDecimal(Span<decimal> values)
     {
-        if (TryOrdered(values, Comparer<decimal>.Default)) return;
+        if (TryOrderedDecimal(values)) return;
         if (values.Length is >= 64 and <= 128 && TryRepairSmallDecimal(values)) return;
         if (values.Length is >= 64 and <= 65536 && TryProjectedCompact(values, new DecimalComparer(), false)) return;
         if (values.Length >= 64 && values.Length <= 1048576 && TryProjected128(values, new DecimalComparer(), false)) return;
